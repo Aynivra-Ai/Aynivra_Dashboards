@@ -63,7 +63,7 @@ window.AYNIVRA_CONFIG = {
         },
         { key: "enquiry", label: "Project Enquiry",     filterField: "type", filterValue: "enquiry" },
         { key: "visit",   label: "Site visit reminder", filterField: "type", filterValue: "visit" },
-        { key: "payment", label: "Payment reminder",    filterField: "type", filterValue: "payment" }
+        { key: "payment", label: "Payment reminder",    filterField: "type", filterValue: "payment", layout: "payment" }   // columns: concern_raised / ptp_date / ptp_given
       ]
     },
     {
@@ -172,8 +172,8 @@ const SAMPLE = {
     outboundLeads: [
       { leadId:"OUT-8812", name:"Robert Vance", phone:"+91 90012 34567", language:"Marathi", type:"visit", temp:"Hot", status:"Booked", purpose:"Site visit reminder", visitDate:"2026-11-18", visitTime:"15:30", callMs:nowMs-7200000, summary:"Reminded of booked site visit. Confirmed 3:30 PM.", recordingUrl:"" },
       { leadId:"OUT-8810", name:"Marcus Vance", phone:"+91 99876 54321", language:"Hindi", type:"visit", temp:"Cold", status:"Exhausted", purpose:"Site visit reminder", attempts:5, callMs:nowMs-28800000, summary:"Five reminder attempts, no pickup.", recordingUrl:"" },
-      { leadId:"PAY-9001", name:"Anil Kapoor", phone:"+91 98111 22000", language:"Hindi", type:"payment", temp:"Warm", status:"Callback", purpose:"Booking amount due", callbackAt:"Today 6:00 PM", callMs:nowMs-6000000, needsExec:true, summary:"Token paid, balance booking amount pending. Promised by Friday.", recordingUrl:"" },
-      { leadId:"PAY-9002", name:"Neha Shah", phone:"+91 97222 33000", language:"Marathi", type:"payment", temp:"Cold", status:"Exhausted", purpose:"Instalment overdue", attempts:4, callMs:nowMs-25000000, summary:"EMI overdue 10 days. Four reminder attempts, no pickup.", recordingUrl:"" }
+      { leadId:"PAY-9001", name:"Anil Kapoor", phone:"+91 98111 22000", language:"Hindi", type:"payment", temp:"Warm", status:"Callback", purpose:"Booking amount due", concernRaised:"Funds expected from loan disbursal", ptpDate:"2026-11-30", ptpGiven:"Yes", callbackAt:"Today 6:00 PM", callMs:nowMs-6000000, needsExec:true, summary:"Token paid, balance booking amount pending. Promised by Friday.", recordingUrl:"" },
+      { leadId:"PAY-9002", name:"Neha Shah", phone:"+91 97222 33000", language:"Marathi", type:"payment", temp:"Cold", status:"Exhausted", purpose:"Instalment overdue", concernRaised:"", ptpDate:"", ptpGiven:"No", attempts:4, callMs:nowMs-25000000, summary:"EMI overdue 10 days. Four reminder attempts, no pickup.", recordingUrl:"" }
     ]
   },
   trade: {
@@ -237,19 +237,43 @@ function mapVisit(l) {
   if (l.visitDate || mapStatus(l) === "Appointment Set") return "Pending";
   return "Pending";
 }
+// Parses: ms / seconds epoch, Sheets serial day numbers, ISO strings,
+// and Indian dd/mm/yyyy | dd-mm-yyyy | dd.mm.yyyy [hh:mm[:ss] [AM|PM]].
 function toMsClient(v) {
   if (v === undefined || v === null || v === "") return 0;
-  if (typeof v === "number") return v;
-  if (/^\d{10,}$/.test(String(v))) return Number(v);
-  const d = Date.parse(v);
+  if (typeof v === "number" || /^\d+(\.\d+)?$/.test(String(v).trim())) {
+    const n = Number(v);
+    if (n > 1e12) return n;                                       // ms epoch
+    if (n > 1e9) return n * 1000;                                 // seconds epoch
+    if (n > 20000 && n < 80000) return Math.round((n - 25569) * 86400000); // Sheets/Excel serial
+    return 0;
+  }
+  const s = String(v).trim();
+  const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?/);
+  if (m) {                                                        // day FIRST (Indian format)
+    let [, dd, mo, yy, hh = "0", mi = "0", ss = "0", ap] = m;
+    let y = Number(yy); if (y < 100) y += 2000;
+    let h = Number(hh);
+    if (ap) { const pm = /p/i.test(ap); if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0; }
+    const d = new Date(y, Number(mo) - 1, Number(dd), h, Number(mi), Number(ss));
+    return isNaN(d) ? 0 : d.getTime();
+  }
+  const d = Date.parse(s.replace(/^(\d{4}-\d{2}-\d{2}) (\d)/, "$1T$2"));  // "yyyy-mm-dd hh:mm" → ISO
   return isNaN(d) ? 0 : d;
+}
+const WHEN_FIELDS = ["callMs", "callAt", "call_datetime", "callDateTime", "callTime", "timestamp", "Timestamp",
+  "datetime", "dateTime", "date", "Date", "createdAt", "created_at", "lastCallAt", "last_call_at",
+  "scheduled_at", "last_updated_at", "updatedAt"];
+function whenOf(l) {
+  for (const f of WHEN_FIELDS) { const ms = toMsClient(l[f]); if (ms) return ms; }
+  return 0;
 }
 function normalize(l, direction, i) {
   const id = l.leadId || l.id || ("row-" + i);
   return {
     id,
     key: direction + "#" + i + "#" + id,   // unique per row even when leadIds repeat
-    callMs: toMsClient(l.callMs || l.callAt || l.timestamp),
+    callMs: whenOf(l),
     direction,
     attempts: Number(l.attempts) || 1,
     customerName: l.name || "Unknown",
@@ -260,6 +284,9 @@ function normalize(l, direction, i) {
     status: mapStatus(l),
     temperature: mapTemp(l),
     intent: l.purpose || l.intent || "—",
+    concernRaised: String(l.concernRaised || l.concern_raised || "").trim(),
+    ptpDate: String(l.ptpDate || l.ptp_date || "").trim(),
+    ptpGiven: String(l.ptpGiven ?? l.ptp_given ?? "").trim(),
     language: l.language || l.lang || "",
     type: l.type || l.campaign || l.category || l.agent || "",
     visitStatus: mapVisit(l),
@@ -357,6 +384,7 @@ function App() {
   const [langFilter, setLangFilter] = useState("All");
   const [subKey, setSubKey] = useState("");
   const [search, setSearch] = useState("");
+  const [range, setRange] = useState(7);   // chart window in days
   const [sel, setSel] = useState(null);
   const [nav, setNav] = useState("overview");
   const [sidebar, setSidebar] = useState(false);
@@ -498,31 +526,45 @@ function App() {
   const trend = useMemo(() => {
     const list = base.filter(inScope);
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    const days = [];
-    for (let i = 6; i >= 0; i--) {
+    const days = [], idx = {};
+    for (let i = range - 1; i >= 0; i--) {
       const d = new Date(today); d.setDate(d.getDate() - i);
-      days.push({ start: d.getTime(), d: d.toLocaleDateString([], { weekday: "short", day: "numeric" }), calls: 0, booked: 0, visits: 0 });
+      const label = range <= 7
+        ? d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric" })
+        : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+      idx[d.getTime()] = days.length;
+      days.push({ d: label, calls: 0, booked: 0, visits: 0 });
     }
-    let dated = 0;
+    let dated = 0, undated = 0, outside = 0;
     list.forEach((c) => {
-      if (!c.callMs) return;
+      if (!c.callMs) { undated++; return; }
       const d0 = new Date(c.callMs); d0.setHours(0, 0, 0, 0);
-      const b = days.find((x) => x.start === d0.getTime());
-      if (!b) return;
-      dated++; b.calls++;
+      const i = idx[d0.getTime()];
+      if (i === undefined) { outside++; return; }
+      dated++; const b = days[i]; b.calls++;
       if (c.status === "Appointment Set") b.booked++;
       if (c.visitStatus === "Visited") b.visits++;
     });
-    return { days, dated };
-  }, [base, scope]);
+    return { days, dated, undated, outside, total: list.length };
+  }, [base, scope, range]);
+  const trendNote = `${trend.dated} plotted` + (trend.outside ? ` · ${trend.outside} older` : "") + (trend.undated ? ` · ${trend.undated} no date` : "");
+  const trendEmpty = trend.total === 0 ? "No calls in this view."
+    : trend.undated === trend.total ? `None of the ${trend.total} calls has a readable date — check the call-time column.`
+    : `No calls in the last ${range} days` + (trend.outside ? ` (${trend.outside} older — try a longer range).` : ".");
 
   const tempData = useMemo(() => { const l = base.filter(inScope); return [{ name: "Hot", value: l.filter((c) => c.temperature === "Hot").length, color: "#f59e0b" }, { name: "Warm", value: l.filter((c) => c.temperature === "Warm").length, color: "#06b6d4" }, { name: "Cold", value: l.filter((c) => c.temperature === "Cold").length, color: "#94a3b8" }].filter((d) => d.value > 0); }, [base, scope]);
   const outcomeData = useMemo(() => { const l = base.filter(inScope); return [{ name: "Visited", value: l.filter((c) => c.visitStatus === "Visited").length, color: "#10b981" }, { name: "Pending", value: l.filter((c) => c.visitStatus === "Pending").length, color: "#f59e0b" }, { name: "No-show", value: l.filter((c) => c.visitStatus === "No-Show").length, color: "#fb7185" }].filter((d) => d.value > 0); }, [base, scope]);
   const channelData = useMemo(() => [{ name: "Incoming", value: inb.total, color: "#10b981" }, { name: "Outgoing", value: out.total, color: "#8b5cf6" }].filter((d) => d.value > 0), [inb, out]);
 
+  const isPayLayout = !!(activeSub && activeSub.layout === "payment");
+
   const exportCSV = () => {
-    const head = ["ID", "Direction", "Attempts", "Name", "Phone", "Language", "Status", "Temp", "Intent", "Visit", "VisitTime", "Notes"];
-    const rows = base.map((c) => [c.id, c.direction, c.attempts, c.customerName, c.phone, c.language, c.status, c.temperature, c.intent, c.visitStatus, c.visitTime, c.notes].map((x) => `"${String(x).replace(/"/g, '""')}"`).join(","));
+    const head = isPayLayout
+      ? ["ID", "Direction", "Attempts", "Name", "Phone", "Language", "Temp", "Concern raised", "PTP date", "PTP given", "Notes"]
+      : ["ID", "Direction", "Attempts", "Name", "Phone", "Language", "Status", "Temp", "Intent", "Visit", "VisitTime", "Notes"];
+    const rows = base.map((c) => (isPayLayout
+      ? [c.id, c.direction, c.attempts, c.customerName, c.phone, c.language, c.temperature, c.concernRaised, c.ptpDate, c.ptpGiven, c.notes]
+      : [c.id, c.direction, c.attempts, c.customerName, c.phone, c.language, c.status, c.temperature, c.intent, c.visitStatus, c.visitTime, c.notes]).map((x) => `"${String(x).replace(/"/g, '""')}"`).join(","));
     const b = new Blob([[head.join(","), ...rows].join("\n")], { type: "text/csv" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${CFG.brand}_${v.slug}_calls.csv`; a.click(); URL.revokeObjectURL(a.href);
   };
@@ -629,10 +671,18 @@ function App() {
             </div>
           </section>
 
+          <div className="flex items-center justify-between -mb-2">
+            <span className="text-[11px] text-slate-500 font-semibold">Trend · {trendNote}</span>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
+              {[7, 14, 30].map((r) => (
+                <button key={r} onClick={() => setRange(r)} className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${range === r ? "text-white" : "text-slate-600 hover:text-slate-900"}`} style={range === r ? { background: v.accent } : {}}>{r}D</button>
+              ))}
+            </div>
+          </div>
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-            <Panel title="Calls, booked & visits" note="last 7 days · live" sample={meta.sample}>
+            <Panel title="Calls, booked & visits" note={`last ${range} days`} sample={meta.sample}>
               <div style={{ height: 240 }}>
-                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400">No calls in the last 7 days.</div> :
+                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-6">{trendEmpty}</div> :
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={trend.days} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
                     <defs>
@@ -641,8 +691,8 @@ function App() {
                       <linearGradient id="gVisits" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10b981" stopOpacity={0.35} /><stop offset="100%" stopColor="#10b981" stopOpacity={0} /></linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} interval={range <= 7 ? 0 : "preserveStartEnd"} minTickGap={8} />
+                    <YAxis allowDecimals={false} tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
                     <Tooltip content={<LightTip />} />
                     <Area type="monotone" dataKey="calls" stroke="#06b6d4" strokeWidth={2} fill="url(#gCalls)" />
                     <Area type="monotone" dataKey="booked" stroke={v.accent} strokeWidth={2} fill="url(#gBooked)" />
@@ -652,15 +702,15 @@ function App() {
               </div>
               <Legend3 items={[["Calls", "#06b6d4"], ["Booked", v.accent], ["Visits", "#10b981"]]} />
             </Panel>
-            <Panel title="Calls by day" note="last 7 days · live" sample={meta.sample}>
+            <Panel title="Calls by day" note={`last ${range} days`} sample={meta.sample}>
               <div style={{ height: 240 }}>
-                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400">No calls in the last 7 days.</div> :
+                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-6">{trendEmpty}</div> :
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={trend.days} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
                     <defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={v.accent} /><stop offset="100%" stopColor="#06b6d4" /></linearGradient></defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} interval={range <= 7 ? 0 : "preserveStartEnd"} minTickGap={8} />
+                    <YAxis allowDecimals={false} tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
                     <Tooltip content={<LightTip />} cursor={{ fill: "#f1f5f9" }} />
                     <Bar dataKey="calls" fill="url(#gBar)" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -688,7 +738,7 @@ function App() {
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left">
-                <thead><tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-400 tracking-wider"><th className="py-2.5 px-4">CONTACT</th><th className="py-2.5 px-4">LANG</th><th className="py-2.5 px-4">STATUS</th><th className="py-2.5 px-4">TEMP</th><th className="py-2.5 px-4">INTENT</th><th className="py-2.5 px-4">TRIES</th><th className="py-2.5 px-4">VISIT</th><th className="py-2.5 px-4 text-right">CALL</th></tr></thead>
+                <thead><tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-400 tracking-wider"><th className="py-2.5 px-4">CONTACT</th><th className="py-2.5 px-4">LANG</th><th className="py-2.5 px-4">{isPayLayout ? "CONCERN RAISED" : "STATUS"}</th><th className="py-2.5 px-4">TEMP</th><th className="py-2.5 px-4">{isPayLayout ? "PTP DATE" : "INTENT"}</th><th className="py-2.5 px-4">TRIES</th><th className="py-2.5 px-4">{isPayLayout ? "PTP GIVEN" : "VISIT"}</th><th className="py-2.5 px-4 text-right">CALL</th></tr></thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {filtered.map((c) => {
                     const ch = CH[c.direction];
@@ -696,11 +746,15 @@ function App() {
                       <tr key={c.key} className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 whitespace-nowrap"><div className="flex items-center gap-2.5"><div className={`p-1.5 rounded-lg ${ch.bg} ${ch.text}`}><Ic n={ch.icon} className="w-3.5 h-3.5" /></div><div><div className="font-bold text-slate-900 text-sm">{c.customerName}</div><div className="text-slate-500 text-[11px]">{c.phone} · {c.timestamp}</div></div></div></td>
                         <td className="py-2.5 px-4 whitespace-nowrap">{c.language ? <span className="inline-block bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">{c.language}</span> : <span className="text-[11px] text-slate-300">—</span>}</td>
-                        <td className="py-2.5 px-4 whitespace-nowrap"><span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold border ${STATUS[c.status]}`}>{c.status === "Appointment Set" ? v.bookingNoun + " set" : c.status}</span></td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{isPayLayout
+                          ? (c.concernRaised ? <span className="inline-block truncate text-[11px] text-slate-700 font-medium" style={{ maxWidth: 220 }} title={c.concernRaised}>{c.concernRaised}</span> : <span className="text-[11px] text-slate-300">—</span>)
+                          : <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold border ${STATUS[c.status]}`}>{c.status === "Appointment Set" ? v.bookingNoun + " set" : c.status}</span>}</td>
                         <td className="py-2.5 px-4 whitespace-nowrap"><TempChip t={c.temperature} /></td>
-                        <td className="py-2.5 px-4 whitespace-nowrap"><span className="inline-block truncate bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg text-[11px] font-semibold border border-slate-200" style={{ maxWidth: 150 }} title={c.intent}>{c.intent}</span></td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{isPayLayout
+                          ? (c.ptpDate ? <span className="text-[11px] font-semibold text-slate-700">{c.ptpDate}</span> : <span className="text-[11px] text-slate-300">—</span>)
+                          : <span className="inline-block truncate bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg text-[11px] font-semibold border border-slate-200" style={{ maxWidth: 150 }} title={c.intent}>{c.intent}</span>}</td>
                         <td className="py-2.5 px-4 whitespace-nowrap">{c.direction === "Outbound" ? <span className={`text-[11px] font-bold ${c.attempts >= CFG.maxAttempts ? "text-rose-600" : "text-slate-600"}`}>{c.attempts}/{CFG.maxAttempts}</span> : <span className="text-[11px] text-slate-300">—</span>}</td>
-                        <td className="py-2.5 px-4 whitespace-nowrap"><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(c.key, s)} className={`px-1.5 py-0.5 text-[11px] font-semibold ${c.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{isPayLayout ? <PtpChip v={c.ptpGiven} /> : <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(c.key, s)} className={`px-1.5 py-0.5 text-[11px] font-semibold ${c.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div>}</td>
                         <td className="py-2.5 px-4 whitespace-nowrap text-right"><button onClick={() => openRec(c)} className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1 rounded-lg text-xs font-semibold"><Ic n="vol" className="w-3.5 h-3.5" /> Recording</button></td>
                       </tr>
                     );
@@ -734,7 +788,17 @@ function App() {
                     </>}
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2"><div className="flex items-center gap-1.5 font-bold text-xs"><Ic n="spark" className="w-4 h-4 text-amber-500" /> Call summary</div><p className="text-xs text-slate-700 leading-relaxed">{sel.summary}</p><div className="pt-1 flex flex-wrap gap-2"><TempChip t={sel.temperature} /><span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${STATUS[sel.status]}`}>{sel.status === "Appointment Set" ? v.bookingNoun + " set" : sel.status}</span><span className="bg-white text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">Intent: {sel.intent}</span></div></div>
-              <div className="p-4 rounded-2xl border border-slate-200 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold">{v.bookingNoun} status</span><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(sel.key, s)} className={`px-2.5 py-1 text-[11px] font-semibold ${sel.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></div><input key={sel.key} defaultValue={sel.notes} onBlur={(e) => setNotes(sel.key, e.target.value)} placeholder="Add a note…" className="fld" /></div>
+              {isPayLayout ? (
+                <div className="p-4 rounded-2xl border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between"><span className="text-xs font-bold">Payment</span><PtpChip v={sel.ptpGiven} /></div>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div><div className="text-[10px] font-bold text-slate-400 tracking-wider mb-0.5">PTP DATE</div><div className="font-semibold text-slate-800">{sel.ptpDate || "—"}</div></div>
+                    <div><div className="text-[10px] font-bold text-slate-400 tracking-wider mb-0.5">PTP GIVEN</div><div className="font-semibold text-slate-800">{sel.ptpGiven || "—"}</div></div>
+                  </div>
+                  <div className="text-xs"><div className="text-[10px] font-bold text-slate-400 tracking-wider mb-0.5">CONCERN RAISED</div><div className="text-slate-700 leading-relaxed">{sel.concernRaised || "—"}</div></div>
+                  <input key={sel.key} defaultValue={sel.notes} onBlur={(e) => setNotes(sel.key, e.target.value)} placeholder="Add a note…" className="fld" />
+                </div>
+              ) : <div className="p-4 rounded-2xl border border-slate-200 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold">{v.bookingNoun} status</span><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(sel.key, s)} className={`px-2.5 py-1 text-[11px] font-semibold ${sel.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></div><input key={sel.key} defaultValue={sel.notes} onBlur={(e) => setNotes(sel.key, e.target.value)} placeholder="Add a note…" className="fld" /></div>}
               <div className="space-y-3"><h4 className="text-xs font-bold text-slate-400 tracking-wider">TRANSCRIPT</h4>{sel.transcript.length === 0 && <p className="text-xs text-slate-400">No transcript for this call.</p>}{sel.transcript.map((l, i) => (<div key={i} className={`p-3 rounded-2xl text-xs space-y-1 ${l.speaker === "Agent" ? "bg-slate-100 mr-6" : "bg-cyan-50 ml-6 border border-cyan-100"}`}><div className="flex items-center justify-between font-bold"><span className={l.speaker === "Agent" ? "text-slate-700" : "text-cyan-700"}>{l.speaker === "Agent" ? `${v.agent} (AI)` : sel.customerName}</span><span className="text-[10px] text-slate-400 font-mono">{l.time}</span></div><p className="text-slate-700 leading-relaxed">{l.text}</p></div>))}</div>
             </div>
           </div>
@@ -787,6 +851,14 @@ function Donut({ data, total }) {
       <div className="flex items-center justify-center gap-3 flex-wrap -mt-1">{data.map((d) => (<span key={d.name} className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: d.color }} />{d.name} <span className="text-slate-400">{d.value}</span></span>))}</div>
     </div>
   );
+}
+function PtpChip({ v }) {
+  const s = String(v || "").trim().toLowerCase();
+  if (!s) return <span className="text-[11px] text-slate-300">—</span>;
+  const yes = ["yes", "y", "true", "1", "given", "haan", "ha"].includes(s);
+  const no = ["no", "n", "false", "0", "not given", "nahi"].includes(s);
+  const cls = yes ? "bg-emerald-50 text-emerald-700 border-emerald-200" : no ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-slate-100 text-slate-600 border-slate-200";
+  return <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${cls}`}>{yes ? "Yes" : no ? "No" : v}</span>;
 }
 function TempChip({ t }) { return <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${TEMP[t]}`}>{t}</span>; }
 
