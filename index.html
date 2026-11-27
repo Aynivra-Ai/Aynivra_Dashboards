@@ -684,20 +684,15 @@ function App() {
               <div style={{ height: 240 }}>
                 {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-6">{trendEmpty}</div> :
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={trend.days} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="gCalls" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#06b6d4" stopOpacity={0.35} /><stop offset="100%" stopColor="#06b6d4" stopOpacity={0} /></linearGradient>
-                      <linearGradient id="gBooked" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={v.accent} stopOpacity={0.35} /><stop offset="100%" stopColor={v.accent} stopOpacity={0} /></linearGradient>
-                      <linearGradient id="gVisits" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10b981" stopOpacity={0.35} /><stop offset="100%" stopColor="#10b981" stopOpacity={0} /></linearGradient>
-                    </defs>
+                  <BarChart key={"cbv-" + srcKey + (activeSub ? activeSub.key : "") + range} data={trend.days} margin={{ top: 10, right: 8, left: -18, bottom: 0 }} barGap={2} barCategoryGap="22%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} interval={range <= 7 ? 0 : "preserveStartEnd"} minTickGap={8} />
                     <YAxis allowDecimals={false} tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <Tooltip content={<LightTip />} />
-                    <Area type="monotone" dataKey="calls" stroke="#06b6d4" strokeWidth={2} fill="url(#gCalls)" />
-                    <Area type="monotone" dataKey="booked" stroke={v.accent} strokeWidth={2} fill="url(#gBooked)" />
-                    <Area type="monotone" dataKey="visits" stroke="#10b981" strokeWidth={2} fill="url(#gVisits)" />
-                  </AreaChart>
+                    <Tooltip content={<LightTip />} cursor={{ fill: "#f1f5f9" }} />
+                    <Bar dataKey="calls" name="Calls" fill="#06b6d4" radius={[3, 3, 0, 0]} maxBarSize={18} />
+                    <Bar dataKey="booked" name="Booked" fill={v.accent} radius={[3, 3, 0, 0]} maxBarSize={18} />
+                    <Bar dataKey="visits" name="Visits" fill="#10b981" radius={[3, 3, 0, 0]} maxBarSize={18} />
+                  </BarChart>
                 </ResponsiveContainer>}
               </div>
               <Legend3 items={[["Calls", "#06b6d4"], ["Booked", v.accent], ["Visits", "#10b981"]]} />
@@ -706,7 +701,7 @@ function App() {
               <div style={{ height: 240 }}>
                 {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-6">{trendEmpty}</div> :
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={trend.days} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
+                  <BarChart key={"cbd-" + srcKey + (activeSub ? activeSub.key : "") + range} data={trend.days} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
                     <defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={v.accent} /><stop offset="100%" stopColor="#06b6d4" /></linearGradient></defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} interval={range <= 7 ? 0 : "preserveStartEnd"} minTickGap={8} />
@@ -846,7 +841,7 @@ function Donut({ data, total }) {
   if (!data.length) return <div className="h-[200px] flex items-center justify-center text-xs text-slate-400">No data in scope.</div>;
   return (
     <div className="relative" style={{ height: 200 }}>
-      <ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={data} dataKey="value" nameKey="name" innerRadius={55} outerRadius={78} paddingAngle={2} stroke="none">{data.map((d, i) => <Cell key={i} fill={d.color} />)}</Pie><Tooltip content={<LightTip />} /></PieChart></ResponsiveContainer>
+      <ResponsiveContainer width="100%" height="100%"><PieChart key={data.map((d) => d.name + ":" + d.value).join("|")}><Pie data={data} dataKey="value" nameKey="name" innerRadius={55} outerRadius={78} paddingAngle={2} stroke="none">{data.map((d, i) => <Cell key={i} fill={d.color} />)}</Pie><Tooltip content={<LightTip />} /></PieChart></ResponsiveContainer>
       <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none"><span className="text-2xl font-extrabold text-slate-900">{total}</span><span className="text-[10px] text-slate-400 font-semibold">total</span></div>
       <div className="flex items-center justify-center gap-3 flex-wrap -mt-1">{data.map((d) => (<span key={d.name} className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: d.color }} />{d.name} <span className="text-slate-400">{d.value}</span></span>))}</div>
     </div>
