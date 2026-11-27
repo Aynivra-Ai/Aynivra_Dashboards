@@ -43,10 +43,19 @@ window.AYNIVRA_CONFIG = {
       bookingNoun: "Site visit",
       bookingPlural: "site visits",
       endpoints: {
-        payload: "https://script.google.com/macros/s/AKfycbxqDe3SVLjJD0Sd-H4jVSzgQGF4JjxB5RADYjy3ZJUL_oDha11yO3E6wCtyYgTFjSEC/exec",           // → GET ?action=payload   {outboundLeads,inboundLeads,generatedAt}
-        sheet:   "https://script.google.com/macros/s/AKfycbxqDe3SVLjJD0Sd-H4jVSzgQGF4JjxB5RADYjy3ZJUL_oDha11yO3E6wCtyYgTFjSEC/exec",           // → GET ?action=sheeturl   {ok,url}
-        ack:     "https://script.google.com/macros/s/AKfycbxqDe3SVLjJD0Sd-H4jVSzgQGF4JjxB5RADYjy3ZJUL_oDha11yO3E6wCtyYgTFjSEC/exec"            // → GET ?action=ack&leadId=..&type=visit|callback|pickup
-      }
+        // Paste the /exec URL of the NEW 3-tab Apps Script here (same URL in all three).
+        // Leave "" to preview the sample data below instead.
+        payload: "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_",
+        sheet:   "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_",
+        ack:     "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_"
+      },
+      // Three sub-sections on the one real-estate endpoint, split by each row's `type`
+      // (the script tags rows by their tab: enquiry / visit / payment).
+      subAgents: [
+        { key: "enquiry", label: "Project Enquiry",     filterField: "type", filterValue: "enquiry" },
+        { key: "visit",   label: "Site visit reminder", filterField: "type", filterValue: "visit" },
+        { key: "payment", label: "Payment reminder",    filterField: "type", filterValue: "payment" }
+      ]
     },
     {
       slug: "trade",
@@ -148,12 +157,14 @@ const nowMs = Date.now();
 const SAMPLE = {
   realestate: {
     inboundLeads: [
-      { leadId:"IN-9042", name:"Sarah Jenkins", phone:"+91 98200 34567", language:"English", temp:"Hot", status:"Booked", purpose:"Book 3BHK tour", visitDate:"2026-11-18", visitTime:"14:30", callMs:nowMs-5400000, summary:"Inbound on 3-BHK downtown. Viewing booked 2:30 PM. High intent.", recordingUrl:"" },
-      { leadId:"IN-9041", name:"David Miller", phone:"+91 98765 43210", language:"Hindi", temp:"Warm", status:"Callback", purpose:"Pricing inquiry", callbackAt:"Today 4:00 PM", callMs:nowMs-9000000, needsExec:true, summary:"Compared rates for a 2BHK. Needs a human to close.", recordingUrl:"" }
+      { leadId:"IN-9042", name:"Sarah Jenkins", phone:"+91 98200 34567", language:"English", type:"enquiry", temp:"Hot", status:"Booked", purpose:"3BHK project enquiry", visitDate:"2026-11-18", visitTime:"14:30", callMs:nowMs-5400000, summary:"Inbound enquiry on 3-BHK downtown. Viewing booked 2:30 PM. High intent.", recordingUrl:"" },
+      { leadId:"IN-9041", name:"David Miller", phone:"+91 98765 43210", language:"Hindi", type:"enquiry", temp:"Warm", status:"Callback", purpose:"Pricing enquiry", callbackAt:"Today 4:00 PM", callMs:nowMs-9000000, needsExec:true, summary:"Compared rates for a 2BHK. Needs a human to close.", recordingUrl:"" }
     ],
     outboundLeads: [
-      { leadId:"OUT-8812", name:"Robert Vance", phone:"+91 90012 34567", language:"Marathi", temp:"Hot", status:"Booked", purpose:"Renewal consult", visitDate:"2026-11-18", visitTime:"15:30", callMs:nowMs-7200000, summary:"Follow-up on proposal. On-site briefing booked 3:30 PM.", recordingUrl:"" },
-      { leadId:"OUT-8810", name:"Marcus Vance", phone:"+91 99876 54321", language:"Hindi", temp:"Cold", status:"Exhausted", purpose:"No answer", attempts:5, callMs:nowMs-28800000, summary:"Five dial attempts, no pickup.", recordingUrl:"" }
+      { leadId:"OUT-8812", name:"Robert Vance", phone:"+91 90012 34567", language:"Marathi", type:"visit", temp:"Hot", status:"Booked", purpose:"Site visit reminder", visitDate:"2026-11-18", visitTime:"15:30", callMs:nowMs-7200000, summary:"Reminded of booked site visit. Confirmed 3:30 PM.", recordingUrl:"" },
+      { leadId:"OUT-8810", name:"Marcus Vance", phone:"+91 99876 54321", language:"Hindi", type:"visit", temp:"Cold", status:"Exhausted", purpose:"Site visit reminder", attempts:5, callMs:nowMs-28800000, summary:"Five reminder attempts, no pickup.", recordingUrl:"" },
+      { leadId:"PAY-9001", name:"Anil Kapoor", phone:"+91 98111 22000", language:"Hindi", type:"payment", temp:"Warm", status:"Callback", purpose:"Booking amount due", callbackAt:"Today 6:00 PM", callMs:nowMs-6000000, needsExec:true, summary:"Token paid, balance booking amount pending. Promised by Friday.", recordingUrl:"" },
+      { leadId:"PAY-9002", name:"Neha Shah", phone:"+91 97222 33000", language:"Marathi", type:"payment", temp:"Cold", status:"Exhausted", purpose:"Instalment overdue", attempts:4, callMs:nowMs-25000000, summary:"EMI overdue 10 days. Four reminder attempts, no pickup.", recordingUrl:"" }
     ]
   },
   trade: {
