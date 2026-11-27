@@ -42,16 +42,25 @@ window.AYNIVRA_CONFIG = {
       accent: "#8b5cf6",       // violet
       bookingNoun: "Site visit",
       bookingPlural: "site visits",
+      // DEFAULT endpoints = the NEW 3-tab Apps Script. Used by the Enquiry / Visit / Payment
+      // pills below. Paste its /exec URL in all three (or "" to show sample for those pills).
       endpoints: {
-        // Paste the /exec URL of the NEW 3-tab Apps Script here (same URL in all three).
-        // Leave "" to preview the sample data below instead.
         payload: "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_",
         sheet:   "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_",
         ack:     "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_"
       },
-      // Three sub-sections on the one real-estate endpoint, split by each row's `type`
-      // (the script tags rows by their tab: enquiry / visit / payment).
+      // 4 pills. The first (Aynivra Heights) is the default view and keeps its ORIGINAL
+      // endpoint, so your existing dashboard is untouched. A pill with its own `endpoints`
+      // fetches from there and shows all of its rows; the other three fetch the vertical
+      // default above and filter by `type`.
       subAgents: [
+        { key: "heights", label: "Aynivra Heights",
+          endpoints: {
+            payload: "https://script.google.com/macros/s/AKfycbxqDe3SVLjJD0Sd-H4jVSzgQGF4JjxB5RADYjy3ZJUL_oDha11yO3E6wCtyYgTFjSEC/exec",
+            sheet:   "https://script.google.com/macros/s/AKfycbxqDe3SVLjJD0Sd-H4jVSzgQGF4JjxB5RADYjy3ZJUL_oDha11yO3E6wCtyYgTFjSEC/exec",
+            ack:     "https://script.google.com/macros/s/AKfycbxqDe3SVLjJD0Sd-H4jVSzgQGF4JjxB5RADYjy3ZJUL_oDha11yO3E6wCtyYgTFjSEC/exec"
+          }
+        },
         { key: "enquiry", label: "Project Enquiry",     filterField: "type", filterValue: "enquiry" },
         { key: "visit",   label: "Site visit reminder", filterField: "type", filterValue: "visit" },
         { key: "payment", label: "Payment reminder",    filterField: "type", filterValue: "payment" }
@@ -261,23 +270,26 @@ function normalizePayload(p, slug) {
 function withAction(url, action) {
   return url + (url.includes("?") ? "&" : "?") + "action=" + action;
 }
-async function loadVertical(v) {
-  if (!v.endpoints.payload) {
-    return { ...normalizePayload(SAMPLE[v.slug] || { inboundLeads: [], outboundLeads: [] }, v.slug), sample: true, error: "" };
+// a sub-agent (pill) may carry its own endpoints = its own data source; else it uses the vertical's
+function subHasSource(sub) { return !!(sub && sub.endpoints && (sub.endpoints.payload || sub.endpoints.sheet || sub.endpoints.ack)); }
+function resolveEndpoints(v, sub) { return subHasSource(sub) ? sub.endpoints : v.endpoints; }
+async function loadSource(endpoints, slug) {
+  if (!endpoints.payload) {
+    return { ...normalizePayload(SAMPLE[slug] || { inboundLeads: [], outboundLeads: [] }, slug), sample: true, error: "" };
   }
-  const res = await fetch(withAction(v.endpoints.payload, "payload") + "&v=" + v.slug, { redirect: "follow" });
+  const res = await fetch(withAction(endpoints.payload, "payload") + "&v=" + slug, { redirect: "follow" });
   if (!res.ok) throw new Error("HTTP " + res.status);
   const json = await res.json();
-  return { ...normalizePayload(json, v.slug), sample: false, error: "" };
+  return { ...normalizePayload(json, slug), sample: false, error: "" };
 }
-function sendAck(v, leadId, type) {
-  if (!v.endpoints.ack) return;
-  fetch(withAction(v.endpoints.ack, "ack") + "&leadId=" + encodeURIComponent(leadId) + "&type=" + type).catch(() => {});
+function sendAck(endpoints, leadId, type) {
+  if (!endpoints.ack) return;
+  fetch(withAction(endpoints.ack, "ack") + "&leadId=" + encodeURIComponent(leadId) + "&type=" + type).catch(() => {});
 }
-async function openSheet(v) {
-  if (!v.endpoints.sheet) { alert("No sheet URL wired for this vertical yet."); return; }
+async function openSheet(endpoints) {
+  if (!endpoints.sheet) { alert("No sheet URL wired for this view yet."); return; }
   try {
-    const r = await fetch(withAction(v.endpoints.sheet, "sheeturl"), { redirect: "follow" });
+    const r = await fetch(withAction(endpoints.sheet, "sheeturl"), { redirect: "follow" });
     const j = await r.json();
     if (j && j.ok && j.url) window.open(j.url, "_blank", "noopener");
     else alert("Could not get the sheet link.");
@@ -351,13 +363,20 @@ function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // load + poll whenever vertical changes
+  // which sub-agent (pill) is active, and which data source it uses
+  const activeSub = useMemo(() => {
+    if (!v.subAgents || !v.subAgents.length) return null;
+    return v.subAgents.find((s) => s.key === subKey) || v.subAgents[0];
+  }, [v, subKey]);
+  const srcEndpoints = useMemo(() => resolveEndpoints(v, activeSub), [v, activeSub]);
+
+  // load + poll whenever the active data source changes (vertical switch or pill with its own endpoint)
   useEffect(() => {
     let alive = true;
     const run = async (isPoll) => {
       if (!isPoll) setLoading(true);
       try {
-        const r = await loadVertical(v);
+        const r = await loadSource(srcEndpoints, v.slug);
         if (!alive) return;
         setCalls(r.rows);
         setMeta({ sample: r.sample, generatedAt: r.generatedAt, error: "" });
@@ -369,9 +388,9 @@ function App() {
     };
     run(false);
     let id;
-    if (CFG.pollMs > 0 && v.endpoints.payload) id = setInterval(() => run(true), CFG.pollMs);
+    if (CFG.pollMs > 0 && srcEndpoints.payload) id = setInterval(() => run(true), CFG.pollMs);
     return () => { alive = false; if (id) clearInterval(id); };
-  }, [v]);
+  }, [v, srcEndpoints]);
 
   useEffect(() => {
     if (playing) timer.current = setInterval(() => setProgress((p) => (p >= 100 ? (setPlaying(false), 0) : p + 2)), 300);
@@ -384,7 +403,7 @@ function App() {
   const setVisit = (id, val) => {
     setCalls((p) => p.map((c) => (c.id === id ? { ...c, visitStatus: val } : c)));
     setSel((p) => (p && p.id === id ? { ...p, visitStatus: val } : p));
-    if (val === "Visited") sendAck(v, id, "visit");
+    if (val === "Visited") sendAck(srcEndpoints, id, "visit");
   };
   const setNotes = (id, n) => setCalls((p) => p.map((c) => (c.id === id ? { ...c, notes: n } : c)));
   const retry = (id) => setCalls((p) => p.map((c) => (c.id === id ? { ...c, attempts: Math.min(c.attempts + 1, CFG.maxAttempts) } : c)));
@@ -393,13 +412,10 @@ function App() {
 
   const inScope = (c) => scope === "All" || c.direction === scope;
 
-  // sub-agents: two agents on one shared endpoint, split by a pill
-  const activeSub = useMemo(() => {
-    if (!v.subAgents || !v.subAgents.length) return null;
-    return v.subAgents.find((s) => s.key === subKey) || v.subAgents[0];
-  }, [v, subKey]);
+  // sub-agents: a pill with its own endpoint shows all its rows; others filter the shared endpoint by `type`
   const subMatch = (c) => {
     if (!activeSub) return true;
+    if (subHasSource(activeSub)) return true; // own data source → show every row it returned
     if (activeSub.filterField) return String(c[activeSub.filterField] || "").toLowerCase().includes(String(activeSub.filterValue || "").toLowerCase());
     const hay = (c.intent + " " + c.summary + " " + c.type).toLowerCase();
     const isPay = /payment|pending due|invoice|emi|dues|overdue|outstanding|install?ment|balance|unpaid/.test(hay);
@@ -502,7 +518,7 @@ function App() {
           </div>
         </nav>
         <div className="p-3 border-t border-slate-200 space-y-2">
-          <button onClick={() => openSheet(v)} className="w-full flex items-center justify-center gap-2 text-white font-semibold text-sm py-2 rounded-lg" style={{ background: v.accent }}><Ic n="list" className="w-4 h-4" /> Open sheet</button>
+          <button onClick={() => openSheet(srcEndpoints)} className="w-full flex items-center justify-center gap-2 text-white font-semibold text-sm py-2 rounded-lg" style={{ background: v.accent }}><Ic n="list" className="w-4 h-4" /> Open sheet</button>
           <button onClick={exportCSV} className="w-full flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm py-2 rounded-lg border border-slate-200"><Ic n="download" className="w-4 h-4" /> Export CSV</button>
         </div>
       </aside>
