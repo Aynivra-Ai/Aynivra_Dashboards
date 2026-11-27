@@ -45,9 +45,9 @@ window.AYNIVRA_CONFIG = {
       // DEFAULT endpoints = the NEW 3-tab Apps Script. Used by the Enquiry / Visit / Payment
       // pills below. Paste its /exec URL in all three (or "" to show sample for those pills).
       endpoints: {
-        payload: "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_",
-        sheet:   "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_",
-        ack:     "https://script.googleusercontent.com/macros/echo?user_content_key=AUkAhnSwDdbH0hTqH9jKBHjHvU63PYkPsYbsJ4baVULGvmMipzPCtHq0aeJG14OlIc9TPOjVnJMYuZ2n5zW86vtSSi3M15uEzz9Ii6P1Olb5fqxcmAL8wcQOSy7s4PFPKJUQaOdJ4XcCTBNz6E9xS5IolhsdE8bpEOM-t6-Y0_pJ_4_6GztxEkoE-tJ_LmiUqugagEDPj_rwYQWp5Tc08dJnc6AGFQbhR6Zi_R7_-4cEFkgH0ETRVEaEXwVe02oZpljPlRxLxEqakrTfY4nvNHWomGMou4cjTA&lib=Mjq-mktJqStC8nTr9KsfsC29EiE-8kxK_"
+        payload: "https://script.google.com/macros/s/AKfycbwYmlRh--PErmoL0R1TOKymrVPY6oly3H96FaZvr1Sr3wclPqHJeO_q-IftONdGr0xe/exec",
+        sheet:   "https://script.google.com/macros/s/AKfycbwYmlRh--PErmoL0R1TOKymrVPY6oly3H96FaZvr1Sr3wclPqHJeO_q-IftONdGr0xe/exec",
+        ack:     "https://script.google.com/macros/s/AKfycbwYmlRh--PErmoL0R1TOKymrVPY6oly3H96FaZvr1Sr3wclPqHJeO_q-IftONdGr0xe/exec"
       },
       // 4 pills. The first (Aynivra Heights) is the default view and keeps its ORIGINAL
       // endpoint, so your existing dashboard is untouched. A pill with its own `endpoints`
@@ -237,9 +237,19 @@ function mapVisit(l) {
   if (l.visitDate || mapStatus(l) === "Appointment Set") return "Pending";
   return "Pending";
 }
-function normalize(l, direction) {
+function toMsClient(v) {
+  if (v === undefined || v === null || v === "") return 0;
+  if (typeof v === "number") return v;
+  if (/^\d{10,}$/.test(String(v))) return Number(v);
+  const d = Date.parse(v);
+  return isNaN(d) ? 0 : d;
+}
+function normalize(l, direction, i) {
+  const id = l.leadId || l.id || ("row-" + i);
   return {
-    id: l.leadId || l.id || ("row-" + Math.random().toString(36).slice(2, 7)),
+    id,
+    key: direction + "#" + i + "#" + id,   // unique per row even when leadIds repeat
+    callMs: toMsClient(l.callMs || l.callAt || l.timestamp),
     direction,
     attempts: Number(l.attempts) || 1,
     customerName: l.name || "Unknown",
@@ -261,8 +271,8 @@ function normalize(l, direction) {
   };
 }
 function normalizePayload(p, slug) {
-  const inb = (p.inboundLeads || []).map((l) => normalize(l, "Inbound"));
-  const out = (p.outboundLeads || []).map((l) => normalize(l, "Outbound"));
+  const inb = (p.inboundLeads || []).map((l, i) => normalize(l, "Inbound", i));
+  const out = (p.outboundLeads || []).map((l, i) => normalize(l, "Outbound", i));
   return { rows: [...inb, ...out], generatedAt: p.generatedAt || "" };
 }
 
@@ -270,6 +280,12 @@ function normalizePayload(p, slug) {
 function withAction(url, action) {
   return url + (url.includes("?") ? "&" : "?") + "action=" + action;
 }
+// per-source cache: instant paint on open / pill switch, refreshed in the background
+const LS_PREFIX = "aynivra_cache_v1:";
+function srcKeyOf(ep, slug) { return ep.payload ? ep.payload : "sample:" + slug; }
+function readLS(k) { try { const s = localStorage.getItem(LS_PREFIX + k); return s ? JSON.parse(s) : null; } catch { return null; } }
+function writeLS(k, val) { try { localStorage.setItem(LS_PREFIX + k, JSON.stringify(val)); } catch {} }
+
 // a sub-agent (pill) may carry its own endpoints = its own data source; else it uses the vertical's
 function subHasSource(sub) { return !!(sub && sub.endpoints && (sub.endpoints.payload || sub.endpoints.sheet || sub.endpoints.ack)); }
 function resolveEndpoints(v, sub) { return subHasSource(sub) ? sub.endpoints : v.endpoints; }
@@ -297,12 +313,6 @@ async function openSheet(endpoints) {
 }
 
 /* ---------------- derivations ---------------- */
-const TREND7 = [
-  { d: "Mon", calls: 18, booked: 6, visits: 4 }, { d: "Tue", calls: 14, booked: 4, visits: 3 },
-  { d: "Wed", calls: 22, booked: 8, visits: 6 }, { d: "Thu", calls: 19, booked: 6, visits: 5 },
-  { d: "Fri", calls: 26, booked: 9, visits: 7 }, { d: "Sat", calls: 21, booked: 7, visits: 5 },
-  { d: "Sun", calls: 16, booked: 5, visits: 4 }
-];
 const CH = {
   Inbound: { text: "text-emerald-700", bg: "bg-emerald-50", icon: "in" },
   Outbound: { text: "text-violet-700", bg: "bg-violet-50", icon: "out" }
@@ -336,7 +346,9 @@ function App() {
   const [slug, setSlug] = useState(slugFromHash());
   const v = useMemo(() => CFG.verticals.find((x) => x.slug === slug) || CFG.verticals[0], [slug]);
 
-  const [calls, setCalls] = useState([]);
+  const [store, setStore] = useState({ key: "", rows: [] });   // rows + which source they belong to
+  const [syncing, setSyncing] = useState(false);
+  const cacheRef = useRef({});
   const [meta, setMeta] = useState({ sample: true, generatedAt: "", error: "" });
   const [loading, setLoading] = useState(true);
 
@@ -369,28 +381,63 @@ function App() {
     return v.subAgents.find((s) => s.key === subKey) || v.subAgents[0];
   }, [v, subKey]);
   const srcEndpoints = useMemo(() => resolveEndpoints(v, activeSub), [v, activeSub]);
+  const srcKey = srcKeyOf(srcEndpoints, v.slug);
 
-  // load + poll whenever the active data source changes (vertical switch or pill with its own endpoint)
+  // only ever show rows that came from the ACTIVE source (fixes cross-pill bleed)
+  const calls = store.key === srcKey ? store.rows : [];
+  const setCalls = (fn) => setStore((s) => ({ ...s, rows: typeof fn === "function" ? fn(s.rows) : fn }));
+
+  // keep local edits (visit status, notes, retries) in the cache for this source
+  useEffect(() => { if (store.key && cacheRef.current[store.key]) cacheRef.current[store.key] = { ...cacheRef.current[store.key], rows: store.rows }; }, [store]);
+
+  // load + poll the active source; paint from cache first, refresh in background
   useEffect(() => {
     let alive = true;
-    const run = async (isPoll) => {
-      if (!isPoll) setLoading(true);
+    const key = srcKey;
+    const cached = cacheRef.current[key] || (srcEndpoints.payload ? readLS(key) : null);
+    if (cached) {
+      cacheRef.current[key] = cached;
+      setStore({ key, rows: cached.rows });
+      setMeta({ sample: !!cached.sample, generatedAt: cached.generatedAt || "", error: "" });
+      setLoading(false);
+    } else {
+      setStore({ key, rows: [] });
+      setMeta({ sample: !srcEndpoints.payload, generatedAt: "", error: "" });
+      setLoading(true);
+    }
+    const run = async () => {
+      setSyncing(true);
       try {
         const r = await loadSource(srcEndpoints, v.slug);
+        const entry = { rows: r.rows, sample: r.sample, generatedAt: r.generatedAt };
+        cacheRef.current[key] = entry;
+        if (!r.sample) writeLS(key, entry);
         if (!alive) return;
-        setCalls(r.rows);
+        setStore({ key, rows: r.rows });
         setMeta({ sample: r.sample, generatedAt: r.generatedAt, error: "" });
       } catch (e) {
         if (!alive) return;
-        setCalls([]);
-        setMeta({ sample: false, generatedAt: "", error: String(e.message || e) });
-      } finally { if (alive) setLoading(false); }
+        setMeta((m) => ({ ...m, error: String(e.message || e) }));   // keep last good rows if we have them
+      } finally { if (alive) { setLoading(false); setSyncing(false); } }
     };
-    run(false);
+    run();
     let id;
-    if (CFG.pollMs > 0 && srcEndpoints.payload) id = setInterval(() => run(true), CFG.pollMs);
+    if (CFG.pollMs > 0 && srcEndpoints.payload) id = setInterval(run, CFG.pollMs);
     return () => { alive = false; if (id) clearInterval(id); };
-  }, [v, srcEndpoints]);
+  }, [srcKey]);
+
+  // prefetch this vertical's other sources so switching pills is instant
+  useEffect(() => {
+    const sources = [v.endpoints, ...(v.subAgents || []).filter(subHasSource).map((s) => s.endpoints)];
+    sources.forEach((ep) => {
+      const k = srcKeyOf(ep, v.slug);
+      if (!ep.payload || k === srcKey || cacheRef.current[k]) return;
+      loadSource(ep, v.slug).then((r) => {
+        const entry = { rows: r.rows, sample: r.sample, generatedAt: r.generatedAt };
+        cacheRef.current[k] = entry; writeLS(k, entry);
+      }).catch(() => {});
+    });
+  }, [v]);
 
   useEffect(() => {
     if (playing) timer.current = setInterval(() => setProgress((p) => (p >= 100 ? (setPlaying(false), 0) : p + 2)), 300);
@@ -400,13 +447,14 @@ function App() {
 
   const pickVertical = (s) => { setVmenu(false); setSidebar(false); if (s !== slug) { setSlug(s); location.hash = s; setScope("All"); setStatusFilter("All"); setLangFilter("All"); setSubKey(""); setSearch(""); setSel(null); } };
 
-  const setVisit = (id, val) => {
-    setCalls((p) => p.map((c) => (c.id === id ? { ...c, visitStatus: val } : c)));
-    setSel((p) => (p && p.id === id ? { ...p, visitStatus: val } : p));
-    if (val === "Visited") sendAck(srcEndpoints, id, "visit");
+  const setVisit = (key, val) => {
+    const row = calls.find((c) => c.key === key);
+    setCalls((p) => p.map((c) => (c.key === key ? { ...c, visitStatus: val } : c)));
+    setSel((p) => (p && p.key === key ? { ...p, visitStatus: val } : p));
+    if (val === "Visited" && row) sendAck(srcEndpoints, row.id, "visit");
   };
-  const setNotes = (id, n) => setCalls((p) => p.map((c) => (c.id === id ? { ...c, notes: n } : c)));
-  const retry = (id) => setCalls((p) => p.map((c) => (c.id === id ? { ...c, attempts: Math.min(c.attempts + 1, CFG.maxAttempts) } : c)));
+  const setNotes = (key, n) => setCalls((p) => p.map((c) => (c.key === key ? { ...c, notes: n } : c)));
+  const retry = (key) => setCalls((p) => p.map((c) => (c.key === key ? { ...c, attempts: Math.min(c.attempts + 1, CFG.maxAttempts) } : c)));
   const openRec = (c) => { setSel(c); setPlaying(false); setProgress(0); };
   const go = (key, r) => { setNav(key); setSidebar(false); r?.current?.scrollIntoView({ behavior: "smooth", block: "start" }); };
 
@@ -446,6 +494,27 @@ function App() {
     return inScope(c) && (statusFilter === "All" || c.status === statusFilter) && (langFilter === "All" || c.language === langFilter) &&
       (c.customerName.toLowerCase().includes(q) || c.phone.includes(search) || c.intent.toLowerCase().includes(q) || c.id.toLowerCase().includes(q));
   }), [base, scope, statusFilter, langFilter, search]);
+
+  const trend = useMemo(() => {
+    const list = base.filter(inScope);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(today); d.setDate(d.getDate() - i);
+      days.push({ start: d.getTime(), d: d.toLocaleDateString([], { weekday: "short", day: "numeric" }), calls: 0, booked: 0, visits: 0 });
+    }
+    let dated = 0;
+    list.forEach((c) => {
+      if (!c.callMs) return;
+      const d0 = new Date(c.callMs); d0.setHours(0, 0, 0, 0);
+      const b = days.find((x) => x.start === d0.getTime());
+      if (!b) return;
+      dated++; b.calls++;
+      if (c.status === "Appointment Set") b.booked++;
+      if (c.visitStatus === "Visited") b.visits++;
+    });
+    return { days, dated };
+  }, [base, scope]);
 
   const tempData = useMemo(() => { const l = base.filter(inScope); return [{ name: "Hot", value: l.filter((c) => c.temperature === "Hot").length, color: "#f59e0b" }, { name: "Warm", value: l.filter((c) => c.temperature === "Warm").length, color: "#06b6d4" }, { name: "Cold", value: l.filter((c) => c.temperature === "Cold").length, color: "#94a3b8" }].filter((d) => d.value > 0); }, [base, scope]);
   const outcomeData = useMemo(() => { const l = base.filter(inScope); return [{ name: "Visited", value: l.filter((c) => c.visitStatus === "Visited").length, color: "#10b981" }, { name: "Pending", value: l.filter((c) => c.visitStatus === "Pending").length, color: "#f59e0b" }, { name: "No-show", value: l.filter((c) => c.visitStatus === "No-Show").length, color: "#fb7185" }].filter((d) => d.value > 0); }, [base, scope]);
@@ -549,7 +618,7 @@ function App() {
           <section ref={refOv} style={{ scrollMarginTop: 72 }}>
             <div className="flex items-center justify-between mb-3">
               <h1 className="text-lg font-bold">{v.label}{scope !== "All" && <span className="text-slate-400 font-medium"> · {dirLabel(scope)}</span>}</h1>
-              <span className="hidden lg:flex items-center gap-1.5 text-xs" style={{ color: meta.sample ? "#64748b" : "#059669" }}><Ic n="radio" className="w-3.5 h-3.5" /> {loading ? "Loading…" : meta.sample ? "Sample data" : "Live" + (meta.generatedAt ? " · " + meta.generatedAt : "")}</span>
+              <span className="hidden lg:flex items-center gap-1.5 text-xs" style={{ color: meta.sample ? "#64748b" : "#059669" }}><Ic n="radio" className="w-3.5 h-3.5" /> {loading ? "Loading…" : meta.sample ? "Sample data" : (syncing ? "Refreshing…" : "Live") + (meta.generatedAt ? " · " + meta.generatedAt : "")}</span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
               <Kpi ic="calCheck" value={k.booked} label={v.bookingNoun} sub="booked" color={v.accent} />
@@ -561,10 +630,11 @@ function App() {
           </section>
 
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-            <Panel title="Calls, booked & visits" note="last 7 days" sample>
+            <Panel title="Calls, booked & visits" note="last 7 days · live" sample={meta.sample}>
               <div style={{ height: 240 }}>
+                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400">No calls in the last 7 days.</div> :
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={TREND7} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
+                  <AreaChart data={trend.days} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
                     <defs>
                       <linearGradient id="gCalls" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#06b6d4" stopOpacity={0.35} /><stop offset="100%" stopColor="#06b6d4" stopOpacity={0} /></linearGradient>
                       <linearGradient id="gBooked" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={v.accent} stopOpacity={0.35} /><stop offset="100%" stopColor={v.accent} stopOpacity={0} /></linearGradient>
@@ -578,14 +648,15 @@ function App() {
                     <Area type="monotone" dataKey="booked" stroke={v.accent} strokeWidth={2} fill="url(#gBooked)" />
                     <Area type="monotone" dataKey="visits" stroke="#10b981" strokeWidth={2} fill="url(#gVisits)" />
                   </AreaChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer>}
               </div>
               <Legend3 items={[["Calls", "#06b6d4"], ["Booked", v.accent], ["Visits", "#10b981"]]} />
             </Panel>
-            <Panel title="Calls by day" note="last 7 days" sample>
+            <Panel title="Calls by day" note="last 7 days · live" sample={meta.sample}>
               <div style={{ height: 240 }}>
+                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400">No calls in the last 7 days.</div> :
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={TREND7} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
+                  <BarChart data={trend.days} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
                     <defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={v.accent} /><stop offset="100%" stopColor="#06b6d4" /></linearGradient></defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
@@ -593,7 +664,7 @@ function App() {
                     <Tooltip content={<LightTip />} cursor={{ fill: "#f1f5f9" }} />
                     <Bar dataKey="calls" fill="url(#gBar)" radius={[4, 4, 0, 0]} />
                   </BarChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer>}
               </div>
             </Panel>
           </section>
@@ -622,18 +693,19 @@ function App() {
                   {filtered.map((c) => {
                     const ch = CH[c.direction];
                     return (
-                      <tr key={c.id} className="hover:bg-slate-50">
+                      <tr key={c.key} className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 whitespace-nowrap"><div className="flex items-center gap-2.5"><div className={`p-1.5 rounded-lg ${ch.bg} ${ch.text}`}><Ic n={ch.icon} className="w-3.5 h-3.5" /></div><div><div className="font-bold text-slate-900 text-sm">{c.customerName}</div><div className="text-slate-500 text-[11px]">{c.phone} · {c.timestamp}</div></div></div></td>
                         <td className="py-2.5 px-4 whitespace-nowrap">{c.language ? <span className="inline-block bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">{c.language}</span> : <span className="text-[11px] text-slate-300">—</span>}</td>
                         <td className="py-2.5 px-4 whitespace-nowrap"><span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold border ${STATUS[c.status]}`}>{c.status === "Appointment Set" ? v.bookingNoun + " set" : c.status}</span></td>
                         <td className="py-2.5 px-4 whitespace-nowrap"><TempChip t={c.temperature} /></td>
                         <td className="py-2.5 px-4 whitespace-nowrap"><span className="inline-block truncate bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg text-[11px] font-semibold border border-slate-200" style={{ maxWidth: 150 }} title={c.intent}>{c.intent}</span></td>
                         <td className="py-2.5 px-4 whitespace-nowrap">{c.direction === "Outbound" ? <span className={`text-[11px] font-bold ${c.attempts >= CFG.maxAttempts ? "text-rose-600" : "text-slate-600"}`}>{c.attempts}/{CFG.maxAttempts}</span> : <span className="text-[11px] text-slate-300">—</span>}</td>
-                        <td className="py-2.5 px-4 whitespace-nowrap"><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(c.id, s)} className={`px-1.5 py-0.5 text-[11px] font-semibold ${c.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></td>
+                        <td className="py-2.5 px-4 whitespace-nowrap"><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(c.key, s)} className={`px-1.5 py-0.5 text-[11px] font-semibold ${c.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></td>
                         <td className="py-2.5 px-4 whitespace-nowrap text-right"><button onClick={() => openRec(c)} className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1 rounded-lg text-xs font-semibold"><Ic n="vol" className="w-3.5 h-3.5" /> Recording</button></td>
                       </tr>
                     );
                   })}
+                  {loading && filtered.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-sm text-slate-400">Loading calls…</td></tr>}
                   {!loading && filtered.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-sm text-slate-400">No calls match.</td></tr>}
                 </tbody>
               </table>
@@ -650,7 +722,7 @@ function App() {
               <button onClick={() => setSel(null)} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/60"><Ic n="x" className="w-5 h-5" /></button>
             </div>
             <div className="flex-1 overflow-y-auto p-6 space-y-5">
-              {sel.direction === "Outbound" && (<div className="flex items-center justify-between rounded-xl px-4 py-2.5 border" style={{ background: v.accent + "10", borderColor: v.accent + "33" }}><span className="text-xs font-semibold" style={{ color: v.accent }}>Dial attempts: {sel.attempts} of {CFG.maxAttempts}</span>{sel.status === "Missed" && sel.attempts < CFG.maxAttempts && (<button onClick={() => retry(sel.id)} className="flex items-center gap-1.5 text-white text-xs font-semibold px-3 py-1.5 rounded-lg" style={{ background: v.accent }}><Ic n="retry" className="w-3.5 h-3.5" /> Log retry</button>)}</div>)}
+              {sel.direction === "Outbound" && (<div className="flex items-center justify-between rounded-xl px-4 py-2.5 border" style={{ background: v.accent + "10", borderColor: v.accent + "33" }}><span className="text-xs font-semibold" style={{ color: v.accent }}>Dial attempts: {sel.attempts} of {CFG.maxAttempts}</span>{sel.status === "Missed" && sel.attempts < CFG.maxAttempts && (<button onClick={() => retry(sel.key)} className="flex items-center gap-1.5 text-white text-xs font-semibold px-3 py-1.5 rounded-lg" style={{ background: v.accent }}><Ic n="retry" className="w-3.5 h-3.5" /> Log retry</button>)}</div>)}
               <div className="bg-slate-900 text-white p-5 rounded-2xl space-y-4">
                 <div className="flex items-center justify-between text-xs text-slate-300"><span className="flex items-center gap-1.5 font-semibold text-cyan-400"><Ic n="vol" className="w-4 h-4" /> Recording</span><span>{sel.duration}</span></div>
                 {sel.recordingUrl
@@ -662,7 +734,7 @@ function App() {
                     </>}
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2"><div className="flex items-center gap-1.5 font-bold text-xs"><Ic n="spark" className="w-4 h-4 text-amber-500" /> Call summary</div><p className="text-xs text-slate-700 leading-relaxed">{sel.summary}</p><div className="pt-1 flex flex-wrap gap-2"><TempChip t={sel.temperature} /><span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${STATUS[sel.status]}`}>{sel.status === "Appointment Set" ? v.bookingNoun + " set" : sel.status}</span><span className="bg-white text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">Intent: {sel.intent}</span></div></div>
-              <div className="p-4 rounded-2xl border border-slate-200 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold">{v.bookingNoun} status</span><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(sel.id, s)} className={`px-2.5 py-1 text-[11px] font-semibold ${sel.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></div><input defaultValue={sel.notes} onBlur={(e) => setNotes(sel.id, e.target.value)} placeholder="Add a note…" className="fld" /></div>
+              <div className="p-4 rounded-2xl border border-slate-200 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold">{v.bookingNoun} status</span><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(sel.key, s)} className={`px-2.5 py-1 text-[11px] font-semibold ${sel.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></div><input key={sel.key} defaultValue={sel.notes} onBlur={(e) => setNotes(sel.key, e.target.value)} placeholder="Add a note…" className="fld" /></div>
               <div className="space-y-3"><h4 className="text-xs font-bold text-slate-400 tracking-wider">TRANSCRIPT</h4>{sel.transcript.length === 0 && <p className="text-xs text-slate-400">No transcript for this call.</p>}{sel.transcript.map((l, i) => (<div key={i} className={`p-3 rounded-2xl text-xs space-y-1 ${l.speaker === "Agent" ? "bg-slate-100 mr-6" : "bg-cyan-50 ml-6 border border-cyan-100"}`}><div className="flex items-center justify-between font-bold"><span className={l.speaker === "Agent" ? "text-slate-700" : "text-cyan-700"}>{l.speaker === "Agent" ? `${v.agent} (AI)` : sel.customerName}</span><span className="text-[10px] text-slate-400 font-mono">{l.time}</span></div><p className="text-slate-700 leading-relaxed">{l.text}</p></div>))}</div>
             </div>
           </div>
