@@ -292,4 +292,681 @@ function normalize(l, direction, i) {
     language: l.language || l.lang || "",
     type: l.type || l.campaign || l.category || l.agent || "",
     visitStatus: mapVisit(l),
-    visitTime: l.visitTime || l.
+    visitTime: l.visitTime || l.callbackAt || l.visitDate || "—",
+    notes: l.notes || "",
+    summary: l.summary || "No summary.",
+    recordingUrl: l.recordingUrl || "",
+    transcript: Array.isArray(l.transcript) ? l.transcript : []
+  };
+}
+function normalizePayload(p, slug) {
+  const inb = (p.inboundLeads || []).map((l, i) => normalize(l, "Inbound", i));
+  const out = (p.outboundLeads || []).map((l, i) => normalize(l, "Outbound", i));
+  return { rows: [...inb, ...out], generatedAt: p.generatedAt || "" };
+}
+
+/* ---------------- fetch layer (Apps Script web app) ---------------- */
+function withAction(url, action) {
+  return url + (url.includes("?") ? "&" : "?") + "action=" + action;
+}
+// per-source cache: instant paint on open / pill switch, refreshed in the background
+const LS_PREFIX = "aynivra_cache_v1:";
+function srcKeyOf(ep, slug) { return ep.payload ? ep.payload : "sample:" + slug; }
+function readLS(k) { try { const s = localStorage.getItem(LS_PREFIX + k); return s ? JSON.parse(s) : null; } catch { return null; } }
+function writeLS(k, val) { try { localStorage.setItem(LS_PREFIX + k, JSON.stringify(val)); } catch {} }
+
+// a sub-agent (pill) may carry its own endpoints = its own data source; else it uses the vertical's
+function subHasSource(sub) { return !!(sub && sub.endpoints && (sub.endpoints.payload || sub.endpoints.sheet || sub.endpoints.ack)); }
+function resolveEndpoints(v, sub) { return subHasSource(sub) ? sub.endpoints : v.endpoints; }
+async function loadSource(endpoints, slug) {
+  if (!endpoints.payload) {
+    return { ...normalizePayload(SAMPLE[slug] || { inboundLeads: [], outboundLeads: [] }, slug), sample: true, error: "" };
+  }
+  const res = await fetch(withAction(endpoints.payload, "payload") + "&v=" + slug, { redirect: "follow" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const json = await res.json();
+  return { ...normalizePayload(json, slug), sample: false, error: "" };
+}
+function sendAck(endpoints, leadId, type) {
+  if (!endpoints.ack) return;
+  fetch(withAction(endpoints.ack, "ack") + "&leadId=" + encodeURIComponent(leadId) + "&type=" + type).catch(() => {});
+}
+async function openSheet(endpoints) {
+  if (!endpoints.sheet) { alert("No sheet URL wired for this view yet."); return; }
+  try {
+    const r = await fetch(withAction(endpoints.sheet, "sheeturl"), { redirect: "follow" });
+    const j = await r.json();
+    if (j && j.ok && j.url) window.open(j.url, "_blank", "noopener");
+    else alert("Could not get the sheet link.");
+  } catch { alert("Could not get the sheet link."); }
+}
+
+/* ---------------- derivations ---------------- */
+const CH = {
+  Inbound: { text: "text-emerald-700", bg: "bg-emerald-50", icon: "in" },
+  Outbound: { text: "text-violet-700", bg: "bg-violet-50", icon: "out" }
+};
+const dirLabel = (d) => (d === "Inbound" ? "Incoming" : d === "Outbound" ? "Outgoing" : d);
+const TEMP = { Hot: "bg-amber-50 text-amber-700 border-amber-200", Warm: "bg-cyan-50 text-cyan-700 border-cyan-200", Cold: "bg-slate-100 text-slate-500 border-slate-200" };
+const STATUS = { "Appointment Set": "bg-emerald-50 text-emerald-700 border-emerald-200", Completed: "bg-slate-100 text-slate-600 border-slate-200", "Follow-up": "bg-amber-50 text-amber-700 border-amber-200", Missed: "bg-rose-50 text-rose-700 border-rose-200" };
+
+const actionOf = (c) => {
+  if (c.direction === "Outbound") {
+    if (c.status === "Missed") return c.attempts >= CFG.maxAttempts
+      ? { type: "retry", verb: "Mark dead", why: `No answer · ${c.attempts}/${CFG.maxAttempts} used`, rank: 3 }
+      : { type: "retry", verb: "Retry call", why: `No answer · attempt ${c.attempts + 1} of ${CFG.maxAttempts}`, rank: 2 };
+    if (c.status === "Follow-up") return { type: "callback", verb: "Call back", why: `Human callback · ${c.visitTime}`, rank: 1 };
+    if (c.status === "Appointment Set" && c.visitStatus === "Pending") return { type: "visit", verb: "Confirm", why: `Scheduled ${c.visitTime}`, rank: 0 };
+    return null;
+  }
+  if (c.status === "Appointment Set" && c.visitStatus === "Pending") return { type: "visit", verb: "Confirm", why: `Scheduled ${c.visitTime}`, rank: 0 };
+  if (c.status === "Follow-up") return { type: "callback", verb: "Call back", why: "Awaiting decision", rank: 1 };
+  if (c.status === "Missed") return { type: "callback", verb: "Return call", why: "Missed inbound", rank: 1 };
+  return null;
+};
+
+/* ---------------- root ---------------- */
+function slugFromHash() {
+  const h = (location.hash || "").replace(/^#/, "").toLowerCase();
+  return CFG.verticals.find((v) => v.slug === h) ? h : CFG.verticals[0].slug;
+}
+
+function App() {
+  const [slug, setSlug] = useState(slugFromHash());
+  const v = useMemo(() => CFG.verticals.find((x) => x.slug === slug) || CFG.verticals[0], [slug]);
+
+  const [store, setStore] = useState({ key: "", rows: [] });   // rows + which source they belong to
+  const [syncing, setSyncing] = useState(false);
+  const cacheRef = useRef({});
+  const [meta, setMeta] = useState({ sample: true, generatedAt: "", error: "" });
+  const [loading, setLoading] = useState(true);
+
+  const [scope, setScope] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("All");
+  const [langFilter, setLangFilter] = useState("All");
+  const [subKey, setSubKey] = useState("");
+  const [search, setSearch] = useState("");
+  const [range, setRange] = useState(7);   // chart window in days
+  const [sel, setSel] = useState(null);
+  const [view, setView] = useState("home");             // home → vertical → calls
+  const [showCharts, setShowCharts] = useState(false);   // mobile: charts collapsed by default
+  const [homeStats, setHomeStats] = useState({});        // {slug: {total, booked, needsAction}}
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const timer = useRef(null);
+  const homeOnce = useRef(false);
+
+  useEffect(() => { document.documentElement.style.setProperty("--accent", v.accent); }, [v]);
+
+  // one-time: load a quick summary per desk so the launcher can show live counts
+  useEffect(() => {
+    if (homeOnce.current) return; homeOnce.current = true;
+    CFG.verticals.forEach((vert) => {
+      loadSource(vert.endpoints, vert.slug).then((r) => {
+        const rows = r.rows || [];
+        setHomeStats((m) => ({ ...m, [vert.slug]: {
+          total: rows.length,
+          booked: rows.filter((c) => c.status === "Appointment Set").length,
+          needsAction: rows.filter(actionOf).length
+        } }));
+      }).catch(() => {});
+    });
+  }, []);
+
+  // which sub-agent (pill) is active, and which data source it uses
+  const activeSub = useMemo(() => {
+    if (!v.subAgents || !v.subAgents.length) return null;
+    return v.subAgents.find((s) => s.key === subKey) || v.subAgents[0];
+  }, [v, subKey]);
+  const srcEndpoints = useMemo(() => resolveEndpoints(v, activeSub), [v, activeSub]);
+  const srcKey = srcKeyOf(srcEndpoints, v.slug);
+
+  // only ever show rows that came from the ACTIVE source (fixes cross-pill bleed)
+  const calls = store.key === srcKey ? store.rows : [];
+  const setCalls = (fn) => setStore((s) => ({ ...s, rows: typeof fn === "function" ? fn(s.rows) : fn }));
+
+  // keep local edits (visit status, notes, retries) in the cache for this source
+  useEffect(() => { if (store.key && cacheRef.current[store.key]) cacheRef.current[store.key] = { ...cacheRef.current[store.key], rows: store.rows }; }, [store]);
+
+  // load + poll the active source; paint from cache first, refresh in background
+  useEffect(() => {
+    let alive = true;
+    const key = srcKey;
+    const cached = cacheRef.current[key] || (srcEndpoints.payload ? readLS(key) : null);
+    if (cached) {
+      cacheRef.current[key] = cached;
+      setStore({ key, rows: cached.rows });
+      setMeta({ sample: !!cached.sample, generatedAt: cached.generatedAt || "", error: "" });
+      setLoading(false);
+    } else {
+      setStore({ key, rows: [] });
+      setMeta({ sample: !srcEndpoints.payload, generatedAt: "", error: "" });
+      setLoading(true);
+    }
+    const run = async () => {
+      setSyncing(true);
+      try {
+        const r = await loadSource(srcEndpoints, v.slug);
+        const entry = { rows: r.rows, sample: r.sample, generatedAt: r.generatedAt };
+        cacheRef.current[key] = entry;
+        if (!r.sample) writeLS(key, entry);
+        if (!alive) return;
+        setStore({ key, rows: r.rows });
+        setMeta({ sample: r.sample, generatedAt: r.generatedAt, error: "" });
+      } catch (e) {
+        if (!alive) return;
+        setMeta((m) => ({ ...m, error: String(e.message || e) }));   // keep last good rows if we have them
+      } finally { if (alive) { setLoading(false); setSyncing(false); } }
+    };
+    run();
+    let id;
+    if (CFG.pollMs > 0 && srcEndpoints.payload) id = setInterval(run, CFG.pollMs);
+    return () => { alive = false; if (id) clearInterval(id); };
+  }, [srcKey]);
+
+  // prefetch this vertical's other sources so switching pills is instant
+  useEffect(() => {
+    const sources = [v.endpoints, ...(v.subAgents || []).filter(subHasSource).map((s) => s.endpoints)];
+    sources.forEach((ep) => {
+      const k = srcKeyOf(ep, v.slug);
+      if (!ep.payload || k === srcKey || cacheRef.current[k]) return;
+      loadSource(ep, v.slug).then((r) => {
+        const entry = { rows: r.rows, sample: r.sample, generatedAt: r.generatedAt };
+        cacheRef.current[k] = entry; writeLS(k, entry);
+      }).catch(() => {});
+    });
+  }, [v]);
+
+  useEffect(() => {
+    if (playing) timer.current = setInterval(() => setProgress((p) => (p >= 100 ? (setPlaying(false), 0) : p + 2)), 300);
+    else clearInterval(timer.current);
+    return () => clearInterval(timer.current);
+  }, [playing]);
+
+  const openVertical = (s) => {
+    const vert = CFG.verticals.find((x) => x.slug === s) || CFG.verticals[0];
+    setSlug(s); setScope("All"); setStatusFilter("All"); setLangFilter("All"); setSearch(""); setSubKey(""); setSel(null);
+    setView(vert.subAgents && vert.subAgents.length ? "vertical" : "calls");
+  };
+  const openSub = (key) => { setSubKey(key); setScope("All"); setStatusFilter("All"); setSearch(""); setSel(null); setView("calls"); };
+  const goHome = () => { setView("home"); setSel(null); };
+  const goBack = () => { setSel(null); setView(view === "calls" && v.subAgents && v.subAgents.length ? "vertical" : "home"); };
+
+  const setVisit = (key, val) => {
+    const row = calls.find((c) => c.key === key);
+    setCalls((p) => p.map((c) => (c.key === key ? { ...c, visitStatus: val } : c)));
+    setSel((p) => (p && p.key === key ? { ...p, visitStatus: val } : p));
+    if (val === "Visited" && row) sendAck(srcEndpoints, row.id, "visit");
+  };
+  const setNotes = (key, n) => setCalls((p) => p.map((c) => (c.key === key ? { ...c, notes: n } : c)));
+  const retry = (key) => setCalls((p) => p.map((c) => (c.key === key ? { ...c, attempts: Math.min(c.attempts + 1, CFG.maxAttempts) } : c)));
+  const openRec = (c) => { setSel(c); setPlaying(false); setProgress(0); };
+
+  const inScope = (c) => scope === "All" || c.direction === scope;
+
+  // sub-agents: a pill with its own endpoint shows all its rows; others filter the shared endpoint by `type`
+  const subMatch = (c) => {
+    if (!activeSub) return true;
+    if (subHasSource(activeSub)) return true; // own data source → show every row it returned
+    if (activeSub.filterField) return String(c[activeSub.filterField] || "").toLowerCase().includes(String(activeSub.filterValue || "").toLowerCase());
+    const hay = (c.intent + " " + c.summary + " " + c.type).toLowerCase();
+    const isPay = /payment|pending due|invoice|emi|dues|overdue|outstanding|install?ment|balance|unpaid/.test(hay);
+    return activeSub.key === "payment" ? isPay : !isPay;
+  };
+  const base = useMemo(() => calls.filter(subMatch), [calls, activeSub]);
+  const languages = useMemo(() => Array.from(new Set(base.map((c) => c.language).filter(Boolean))), [base]);
+
+  const stat = (dir) => {
+    const list = base.filter((c) => c.direction === dir);
+    const booked = list.filter((c) => c.status === "Appointment Set").length;
+    return { total: list.length, booked };
+  };
+  const inb = useMemo(() => stat("Inbound"), [base]);
+  const out = useMemo(() => stat("Outbound"), [base]);
+
+  const k = useMemo(() => {
+    const list = base.filter(inScope);
+    const booked = list.filter((c) => c.status === "Appointment Set").length;
+    const visited = list.filter((c) => c.visitStatus === "Visited").length;
+    const noShow = list.filter((c) => c.visitStatus === "No-Show").length;
+    const decided = visited + noShow;
+    return { total: list.length, booked, visited, noShow, showRate: decided ? Math.round((visited / decided) * 100) : 0, callToVisit: list.length ? Math.round((visited / list.length) * 100) : 0, needsAction: list.filter(actionOf).length };
+  }, [base, scope]);
+
+  const filtered = useMemo(() => base.filter((c) => {
+    const q = search.toLowerCase();
+    return inScope(c) && (statusFilter === "All" || c.status === statusFilter) && (langFilter === "All" || c.language === langFilter) &&
+      (c.customerName.toLowerCase().includes(q) || c.phone.includes(search) || c.intent.toLowerCase().includes(q) || c.id.toLowerCase().includes(q));
+  }), [base, scope, statusFilter, langFilter, search]);
+
+  const trend = useMemo(() => {
+    const list = base.filter(inScope);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const days = [], idx = {};
+    for (let i = range - 1; i >= 0; i--) {
+      const d = new Date(today); d.setDate(d.getDate() - i);
+      const label = range <= 7
+        ? d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric" })
+        : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+      idx[d.getTime()] = days.length;
+      days.push({ d: label, calls: 0, booked: 0, visits: 0 });
+    }
+    let dated = 0, undated = 0, outside = 0;
+    list.forEach((c) => {
+      if (!c.callMs) { undated++; return; }
+      const d0 = new Date(c.callMs); d0.setHours(0, 0, 0, 0);
+      const i = idx[d0.getTime()];
+      if (i === undefined) { outside++; return; }
+      dated++; const b = days[i]; b.calls++;
+      if (c.status === "Appointment Set") b.booked++;
+      if (c.visitStatus === "Visited") b.visits++;
+    });
+    return { days, dated, undated, outside, total: list.length };
+  }, [base, scope, range]);
+  const trendNote = `${trend.dated} plotted` + (trend.outside ? ` · ${trend.outside} older` : "") + (trend.undated ? ` · ${trend.undated} no date` : "");
+  const trendEmpty = trend.total === 0 ? "No calls in this view."
+    : trend.undated === trend.total ? `None of the ${trend.total} calls has a readable date — check the call-time column.`
+    : `No calls in the last ${range} days` + (trend.outside ? ` (${trend.outside} older — try a longer range).` : ".");
+
+  const tempData = useMemo(() => { const l = base.filter(inScope); return [{ name: "Hot", value: l.filter((c) => c.temperature === "Hot").length, color: "#f59e0b" }, { name: "Warm", value: l.filter((c) => c.temperature === "Warm").length, color: "#06b6d4" }, { name: "Cold", value: l.filter((c) => c.temperature === "Cold").length, color: "#94a3b8" }].filter((d) => d.value > 0); }, [base, scope]);
+  const outcomeData = useMemo(() => { const l = base.filter(inScope); return [{ name: "Visited", value: l.filter((c) => c.visitStatus === "Visited").length, color: "#10b981" }, { name: "Pending", value: l.filter((c) => c.visitStatus === "Pending").length, color: "#f59e0b" }, { name: "No-show", value: l.filter((c) => c.visitStatus === "No-Show").length, color: "#fb7185" }].filter((d) => d.value > 0); }, [base, scope]);
+  const channelData = useMemo(() => [{ name: "Incoming", value: inb.total, color: "#10b981" }, { name: "Outgoing", value: out.total, color: "#8b5cf6" }].filter((d) => d.value > 0), [inb, out]);
+
+  const isPayLayout = !!(activeSub && activeSub.layout === "payment");
+
+  const exportCSV = () => {
+    const head = isPayLayout
+      ? ["ID", "Direction", "Attempts", "Name", "Phone", "Language", "Temp", "Concern raised", "PTP date", "PTP given", "Notes"]
+      : ["ID", "Direction", "Attempts", "Name", "Phone", "Language", "Status", "Temp", "Intent", "Visit", "VisitTime", "Notes"];
+    const rows = base.map((c) => (isPayLayout
+      ? [c.id, c.direction, c.attempts, c.customerName, c.phone, c.language, c.temperature, c.concernRaised, c.ptpDate, c.ptpGiven, c.notes]
+      : [c.id, c.direction, c.attempts, c.customerName, c.phone, c.language, c.status, c.temperature, c.intent, c.visitStatus, c.visitTime, c.notes]).map((x) => `"${String(x).replace(/"/g, '""')}"`).join(","));
+    const b = new Blob([[head.join(","), ...rows].join("\n")], { type: "text/csv" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${CFG.brand}_${v.slug}_calls.csv`; a.click(); URL.revokeObjectURL(a.href);
+  };
+
+  const NavItem = ({ ic, label, active, onClick, right }) => (
+    <button onClick={onClick} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${active ? "text-slate-900" : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"}`} style={active ? { background: v.accent + "14", color: v.accent } : {}}>
+      <Ic n={ic} className="w-4 h-4 shrink-0" /><span className="flex-1 text-left truncate">{label}</span>{right}
+    </button>
+  );
+  const scopeDot = (x) => x === "Inbound" ? "bg-emerald-500" : x === "Outbound" ? "bg-violet-500" : "bg-slate-400";
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900" style={{ fontFamily: "ui-sans-serif, system-ui, sans-serif" }}>
+      {/* ---- top app bar (replaces burger + sidebar) ---- */}
+      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur border-b border-slate-200">
+        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-14 flex items-center gap-3">
+          {view === "home" ? (
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl flex items-center justify-center text-white shrink-0 bg-slate-900"><Ic n="phone" className="w-4 h-4" /></div>
+              <div className="font-bold text-sm truncate">{CFG.brand} Call Desk</div>
+            </div>
+          ) : (
+            <>
+              <button onClick={goBack} className="flex items-center gap-1 text-slate-600 hover:text-slate-900 text-sm font-semibold -ml-1 px-2 py-1 rounded-lg hover:bg-slate-100 shrink-0"><Ic n="chevron" className="w-4 h-4 rotate-90" /> Back</button>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: v.accent }} />
+                <span className="font-bold text-sm truncate">{v.label}</span>
+                {view === "calls" && activeSub && <span className="text-slate-400 text-sm truncate hidden sm:inline">· {activeSub.label}</span>}
+              </div>
+            </>
+          )}
+          <div className="ml-auto flex items-center gap-2 shrink-0">
+            {view !== "home" && (
+              <>
+                <span className="flex items-center gap-1 text-[11px] font-semibold" style={{ color: meta.sample ? "#64748b" : "#059669" }}><Ic n="radio" className="w-3.5 h-3.5" /> {meta.sample ? "Sample" : "Live"}</span>
+                <button onClick={goHome} className="text-slate-500 hover:text-slate-900 p-1.5 rounded-lg hover:bg-slate-100" title="All desks"><Ic n="dash" className="w-4 h-4" /></button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* ======================= HOME · launcher ======================= */}
+      {view === "home" && (
+        <main className="max-w-[1200px] mx-auto px-4 sm:px-6 py-7">
+          <div className="mb-5">
+            <h1 className="text-xl font-extrabold">Your call desks</h1>
+            <p className="text-sm text-slate-500 mt-0.5">Open a desk to see its calls, bookings and follow-ups.</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {CFG.verticals.map((vert) => {
+              const hs = homeStats[vert.slug];
+              const subN = (vert.subAgents && vert.subAgents.length) || 0;
+              return (
+                <button key={vert.slug} onClick={() => openVertical(vert.slug)} className="group text-left bg-white rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all p-5 flex flex-col gap-4" style={{ borderTopWidth: 3, borderTopColor: vert.accent }}>
+                  <div className="flex items-start justify-between">
+                    <div className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0" style={{ background: vert.accent }}><Ic n="phone" className="w-5 h-5" /></div>
+                    <Ic n="chevron" className="w-5 h-5 text-slate-300 -rotate-90 group-hover:text-slate-500 transition-colors" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-base">{vert.label}</div>
+                    <div className="text-[12px] text-slate-500 mt-0.5">Agent · {vert.agent}{subN ? ` · ${subN} sub-desks` : ""}</div>
+                  </div>
+                  <div className="flex items-center gap-5 pt-3 border-t border-slate-100">
+                    {hs ? (<>
+                      <Stat2 n={hs.total} label="calls" />
+                      <Stat2 n={hs.booked} label={vert.bookingPlural} color={vert.accent} />
+                      <Stat2 n={hs.needsAction} label="to action" color={hs.needsAction ? "#f59e0b" : undefined} />
+                    </>) : <span className="text-[11px] text-slate-400 py-1.5">Loading…</span>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </main>
+      )}
+
+      {/* ======================= VERTICAL · sub-desk picker ======================= */}
+      {view === "vertical" && v.subAgents && v.subAgents.length > 0 && (
+        <main className="max-w-[1200px] mx-auto px-4 sm:px-6 py-7">
+          <div className="mb-5">
+            <h1 className="text-xl font-extrabold">{v.label}</h1>
+            <p className="text-sm text-slate-500 mt-0.5">Pick what you want to look at.</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+            {v.subAgents.map((s) => (
+              <button key={s.key} onClick={() => openSub(s.key)} className="group text-left bg-white rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all p-5 flex items-center gap-4">
+                <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: v.accent + "1a", color: v.accent }}><Ic n={s.layout === "payment" ? "target" : "list"} className="w-5 h-5" /></div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-bold text-sm">{s.label}</div>
+                  <div className="text-[12px] text-slate-500">{s.layout === "payment" ? "Payment follow-ups" : "Open call list"}</div>
+                </div>
+                <Ic n="chevron" className="w-5 h-5 text-slate-300 -rotate-90 group-hover:text-slate-500 transition-colors" />
+              </button>
+            ))}
+          </div>
+        </main>
+      )}
+
+      {/* ======================= CALLS · work screen ======================= */}
+      {view === "calls" && (
+        <main className="max-w-[1200px] mx-auto px-4 sm:px-6 py-5 space-y-6">
+          {/* status banners */}
+          {meta.error && <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold rounded-xl px-4 py-2.5">Couldn't reach {v.label} endpoint: {meta.error}. Check the web-app URL and that it returns JSON.</div>}
+          {!meta.error && meta.sample && <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-xl px-4 py-2.5">Showing sample data — no endpoint wired for {v.label} yet. Fill its <code>endpoints.payload</code> URL in the config block.</div>}
+
+          {v.subAgents && v.subAgents.length > 0 && (
+            <div className="-mx-4 sm:mx-0 px-4 sm:px-0 overflow-x-auto no-scrollbar">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 gap-1 whitespace-nowrap">
+                {v.subAgents.map((s) => {
+                  const on = (activeSub && activeSub.key === s.key);
+                  return (
+                    <button key={s.key} onClick={() => setSubKey(s.key)} className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${on ? "text-white shadow-sm" : "text-slate-600 hover:text-slate-900"}`} style={on ? { background: v.accent } : {}}>{s.label}</button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-500">{loading ? "Loading…" : meta.sample ? "Sample data" : (syncing ? "Refreshing…" : "Live") + (meta.generatedAt ? " · " + meta.generatedAt : "")}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button onClick={() => openSheet(srcEndpoints)} className="inline-flex items-center gap-1.5 text-white font-semibold text-xs px-3 py-1.5 rounded-lg" style={{ background: v.accent }}><Ic n="list" className="w-3.5 h-3.5" /> Sheet</button>
+              <button onClick={exportCSV} className="inline-flex items-center gap-1.5 bg-white border border-slate-200 text-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg"><Ic n="download" className="w-3.5 h-3.5" /> CSV</button>
+            </div>
+          </div>
+
+          {/* filter chips — was the burger's CHANNELS + STATUS */}
+          <div className="space-y-2">
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+              {["All", "Inbound", "Outbound"].map((x) => (
+                <button key={x} onClick={() => setScope(x)} className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${scope === x ? "text-white border-transparent" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`} style={scope === x ? { background: v.accent } : {}}><span className={`w-1.5 h-1.5 rounded-full ${scope === x ? "bg-white/80" : scopeDot(x)}`} />{dirLabel(x)}<span className={scope === x ? "text-white/70" : "text-slate-400"}>{x === "Inbound" ? inb.total : x === "Outbound" ? out.total : base.length}</span></button>
+              ))}
+            </div>
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+              {["All", "Appointment Set", "Follow-up", "Missed"].map((x) => (
+                <button key={x} onClick={() => setStatusFilter(x)} className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${statusFilter === x ? "bg-slate-900 text-white border-transparent" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`}>{x === "Appointment Set" ? v.bookingNoun + " set" : x}</button>
+              ))}
+            </div>
+          </div>
+
+          <section>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
+              <Kpi ic="calCheck" value={k.booked} label={v.bookingNoun} sub="booked" color={v.accent} />
+              <Kpi ic="userCheck" value={k.visited} label="Showed up" sub={`${k.showRate}% show`} color="#10b981" />
+              <Kpi ic="missed" value={k.noShow} label="No-shows" sub={k.noShow ? "needs chase" : "none"} color="#fb7185" />
+              <Kpi ic="flame" value={k.needsAction} label="Needs action" sub="to follow up" color="#f59e0b" accent />
+              <Kpi ic="trend" value={k.callToVisit} suffix="%" label="Call → visit" sub={`${k.visited}/${k.total}`} color="#06b6d4" />
+            </div>
+          </section>
+
+          <button onClick={() => setShowCharts((s) => !s)} className="lg:hidden w-full flex items-center justify-center gap-2 bg-slate-50 border border-slate-200 text-slate-600 text-xs font-bold py-2.5 rounded-xl">
+            <Ic n="trend" className="w-4 h-4" /> {showCharts ? "Hide charts & trends" : "Show charts & trends"}
+            <Ic n="chevron" className={`w-4 h-4 transition-transform ${showCharts ? "rotate-180" : ""}`} />
+          </button>
+          <div className={(showCharts ? "block" : "hidden") + " lg:block space-y-6"}>
+          <div className="flex items-center justify-between -mb-2">
+            <span className="text-[11px] text-slate-500 font-semibold">Trend · {trendNote}</span>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
+              {[7, 14, 30].map((r) => (
+                <button key={r} onClick={() => setRange(r)} className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${range === r ? "text-white" : "text-slate-600 hover:text-slate-900"}`} style={range === r ? { background: v.accent } : {}}>{r}D</button>
+              ))}
+            </div>
+          </div>
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <Panel title="Calls, booked & visits" note={`last ${range} days`} sample={meta.sample}>
+              <div style={{ height: 240 }}>
+                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-6">{trendEmpty}</div> :
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart key={"cbv-" + srcKey + (activeSub ? activeSub.key : "") + range} data={trend.days} margin={{ top: 10, right: 8, left: -18, bottom: 0 }} barGap={2} barCategoryGap="22%">
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} interval={range <= 7 ? 0 : "preserveStartEnd"} minTickGap={8} />
+                    <YAxis allowDecimals={false} tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<LightTip />} cursor={{ fill: "#f1f5f9" }} />
+                    <Bar dataKey="calls" name="Calls" fill="#06b6d4" radius={[3, 3, 0, 0]} maxBarSize={18} />
+                    <Bar dataKey="booked" name="Booked" fill={v.accent} radius={[3, 3, 0, 0]} maxBarSize={18} />
+                    <Bar dataKey="visits" name="Visits" fill="#10b981" radius={[3, 3, 0, 0]} maxBarSize={18} />
+                  </BarChart>
+                </ResponsiveContainer>}
+              </div>
+              <Legend3 items={[["Calls", "#06b6d4"], ["Booked", v.accent], ["Visits", "#10b981"]]} />
+            </Panel>
+            <Panel title="Calls by day" note={`last ${range} days`} sample={meta.sample}>
+              <div style={{ height: 240 }}>
+                {trend.dated === 0 ? <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-6">{trendEmpty}</div> :
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart key={"cbd-" + srcKey + (activeSub ? activeSub.key : "") + range} data={trend.days} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
+                    <defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={v.accent} /><stop offset="100%" stopColor="#06b6d4" /></linearGradient></defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis dataKey="d" tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} interval={range <= 7 ? 0 : "preserveStartEnd"} minTickGap={8} />
+                    <YAxis allowDecimals={false} tick={{ fill: "#64748b", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<LightTip />} cursor={{ fill: "#f1f5f9" }} />
+                    <Bar dataKey="calls" fill="url(#gBar)" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>}
+              </div>
+            </Panel>
+          </section>
+
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+            <Panel title="Lead temperature" note="live"><Donut data={tempData} total={k.total} /></Panel>
+            <Panel title="Visit outcome" note="live"><Donut data={outcomeData} total={k.total} /></Panel>
+            <Panel title="Incoming vs outgoing" note="live"><Donut data={channelData} total={inb.total + out.total} /></Panel>
+          </section>
+          </div>
+
+          <section style={{ scrollMarginTop: 72 }} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-3 sm:p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-sm font-bold">Call log</h2>
+              <div className="flex items-center gap-2 flex-1 min-w-0 max-w-md">
+                <div className="relative flex-1"><Ic n="search" className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search…" className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none" style={{ "--tw-ring-color": v.accent }} /></div>
+                {languages.length > 0 && (
+                  <select value={langFilter} onChange={(e) => setLangFilter(e.target.value)} className="bg-slate-50 border border-slate-200 text-slate-700 text-xs rounded-lg px-2 py-1.5 font-semibold focus:outline-none"><option value="All">All languages</option>{languages.map((lg) => <option key={lg} value={lg}>{lg}</option>)}</select>
+                )}
+              </div>
+            </div>
+            <div className="overflow-x-auto hidden lg:block">
+              <table className="w-full text-left">
+                <thead><tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-400 tracking-wider"><th className="py-2.5 px-4">CONTACT</th><th className="py-2.5 px-4">LANG</th><th className="py-2.5 px-4">{isPayLayout ? "CONCERN RAISED" : "STATUS"}</th><th className="py-2.5 px-4">TEMP</th><th className="py-2.5 px-4">{isPayLayout ? "PTP DATE" : "INTENT"}</th><th className="py-2.5 px-4">TRIES</th><th className="py-2.5 px-4">{isPayLayout ? "PTP GIVEN" : "VISIT"}</th><th className="py-2.5 px-4 text-right">CALL</th></tr></thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {filtered.map((c) => {
+                    const ch = CH[c.direction];
+                    return (
+                      <tr key={c.key} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 whitespace-nowrap"><div className="flex items-center gap-2.5"><div className={`p-1.5 rounded-lg ${ch.bg} ${ch.text}`}><Ic n={ch.icon} className="w-3.5 h-3.5" /></div><div><div className="font-bold text-slate-900 text-sm">{c.customerName}</div><div className="text-slate-500 text-[11px]">{c.phone} · {c.timestamp}</div></div></div></td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{c.language ? <span className="inline-block bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">{c.language}</span> : <span className="text-[11px] text-slate-300">—</span>}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{isPayLayout
+                          ? (c.concernRaised ? <span className="inline-block truncate text-[11px] text-slate-700 font-medium" style={{ maxWidth: 220 }} title={c.concernRaised}>{c.concernRaised}</span> : <span className="text-[11px] text-slate-300">—</span>)
+                          : <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold border ${STATUS[c.status]}`}>{c.status === "Appointment Set" ? v.bookingNoun + " set" : c.status}</span>}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap"><TempChip t={c.temperature} /></td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{isPayLayout
+                          ? (c.ptpDate ? <span className="text-[11px] font-semibold text-slate-700">{c.ptpDate}</span> : <span className="text-[11px] text-slate-300">—</span>)
+                          : <span className="inline-block truncate bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg text-[11px] font-semibold border border-slate-200" style={{ maxWidth: 150 }} title={c.intent}>{c.intent}</span>}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{c.direction === "Outbound" ? <span className={`text-[11px] font-bold ${c.attempts >= CFG.maxAttempts ? "text-rose-600" : "text-slate-600"}`}>{c.attempts}/{CFG.maxAttempts}</span> : <span className="text-[11px] text-slate-300">—</span>}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">{isPayLayout ? <PtpChip v={c.ptpGiven} /> : <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(c.key, s)} className={`px-1.5 py-0.5 text-[11px] font-semibold ${c.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div>}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap text-right"><button onClick={() => openRec(c)} className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1 rounded-lg text-xs font-semibold"><Ic n="vol" className="w-3.5 h-3.5" /> Recording</button></td>
+                      </tr>
+                    );
+                  })}
+                  {loading && filtered.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-sm text-slate-400">Loading calls…</td></tr>}
+                  {!loading && filtered.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-sm text-slate-400">No calls match.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+
+            {/* ---- mobile: stacked cards instead of a sideways-scrolling table ---- */}
+            <div className="lg:hidden divide-y divide-slate-100">
+              {filtered.map((c) => {
+                const ch = CH[c.direction];
+                return (
+                  <div key={c.key} className="p-3.5 active:bg-slate-50">
+                    <div className="flex items-start gap-2.5">
+                      <div className={`p-1.5 rounded-lg shrink-0 ${ch.bg} ${ch.text}`}><Ic n={ch.icon} className="w-3.5 h-3.5" /></div>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-slate-900 text-sm truncate">{c.customerName}</div>
+                        <div className="text-slate-500 text-[11px] truncate">{c.phone} · {c.timestamp}{c.language ? " · " + c.language : ""}</div>
+                      </div>
+                      <button onClick={() => openRec(c)} className="shrink-0 inline-flex items-center gap-1 bg-slate-900 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-semibold"><Ic n="vol" className="w-3.5 h-3.5" /> Call</button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {isPayLayout
+                        ? <PtpChip v={c.ptpGiven} />
+                        : <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold border ${STATUS[c.status]}`}>{c.status === "Appointment Set" ? v.bookingNoun + " set" : c.status}</span>}
+                      <TempChip t={c.temperature} />
+                      {c.direction === "Outbound" && <span className={`text-[11px] font-bold ${c.attempts >= CFG.maxAttempts ? "text-rose-600" : "text-slate-500"}`}>{c.attempts}/{CFG.maxAttempts} tries</span>}
+                    </div>
+                    <div className="mt-1.5 text-[11px] text-slate-600">
+                      {isPayLayout
+                        ? <span>{c.concernRaised || "—"}{c.ptpDate ? " · PTP " + c.ptpDate : ""}</span>
+                        : <span className="block truncate">{c.intent}</span>}
+                    </div>
+                    {!isPayLayout && (
+                      <div className="mt-2 inline-flex rounded-lg border border-slate-200 overflow-hidden">
+                        {["Visited", "Pending", "No-Show"].map((s) => (
+                          <button key={s} onClick={() => setVisit(c.key, s)} className={`px-2.5 py-1 text-[11px] font-semibold ${c.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500"}`}>{s === "No-Show" ? "No-show" : s}</button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {loading && filtered.length === 0 && <div className="py-8 text-center text-sm text-slate-400">Loading calls…</div>}
+              {!loading && filtered.length === 0 && <div className="py-8 text-center text-sm text-slate-400">No calls match.</div>}
+            </div>
+          </section>
+        </main>
+      )}
+
+      {sel && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex justify-end" onClick={() => setSel(null)}>
+          <div className="w-full max-w-xl bg-white h-full shadow-2xl flex flex-col border-l border-slate-200" onClick={(e) => e.stopPropagation()}>
+            <div className="p-5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-3"><div className={`p-2 rounded-xl ${CH[sel.direction].bg} ${CH[sel.direction].text}`}><Ic n={CH[sel.direction].icon} className="w-5 h-5" /></div><div><h3 className="font-bold">{sel.customerName}</h3><p className="text-xs text-slate-500">{sel.phone} · {dirLabel(sel.direction)} · {sel.timestamp}</p></div></div>
+              <button onClick={() => setSel(null)} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/60"><Ic n="x" className="w-5 h-5" /></button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {sel.direction === "Outbound" && (<div className="flex items-center justify-between rounded-xl px-4 py-2.5 border" style={{ background: v.accent + "10", borderColor: v.accent + "33" }}><span className="text-xs font-semibold" style={{ color: v.accent }}>Dial attempts: {sel.attempts} of {CFG.maxAttempts}</span>{sel.status === "Missed" && sel.attempts < CFG.maxAttempts && (<button onClick={() => retry(sel.key)} className="flex items-center gap-1.5 text-white text-xs font-semibold px-3 py-1.5 rounded-lg" style={{ background: v.accent }}><Ic n="retry" className="w-3.5 h-3.5" /> Log retry</button>)}</div>)}
+              <div className="bg-slate-900 text-white p-5 rounded-2xl space-y-4">
+                <div className="flex items-center justify-between text-xs text-slate-300"><span className="flex items-center gap-1.5 font-semibold text-cyan-400"><Ic n="vol" className="w-4 h-4" /> Recording</span><span>{sel.duration}</span></div>
+                {sel.recordingUrl
+                  ? <audio controls src={sel.recordingUrl} className="w-full" style={{ height: 36 }} />
+                  : <>
+                      <div className="h-10 flex items-center gap-1">{[40, 60, 20, 80, 95, 45, 70, 30, 85, 60, 40, 90, 75, 50, 30, 80, 100, 65, 40, 20, 85, 90, 50].map((h, i) => (<div key={i} style={{ height: `${h}%` }} className={`flex-1 rounded-full ${(i / 23) * 100 <= progress ? "bg-cyan-400" : "bg-slate-700"}`} />))}</div>
+                      <div className="flex items-center justify-between"><button onClick={() => setPlaying(!playing)} className="flex items-center gap-2 bg-cyan-500 hover:bg-cyan-400 text-slate-900 font-semibold text-xs px-4 py-2 rounded-lg"><Ic n={playing ? "pause" : "play"} className="w-4 h-4" /> {playing ? "Pause" : "Play"}</button><span className="text-xs text-slate-400 font-mono">{progress}%</span></div>
+                      <p className="text-[10px] text-slate-500">No recording URL on this lead — demo waveform.</p>
+                    </>}
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2"><div className="flex items-center gap-1.5 font-bold text-xs"><Ic n="spark" className="w-4 h-4 text-amber-500" /> Call summary</div><p className="text-xs text-slate-700 leading-relaxed">{sel.summary}</p><div className="pt-1 flex flex-wrap gap-2"><TempChip t={sel.temperature} /><span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${STATUS[sel.status]}`}>{sel.status === "Appointment Set" ? v.bookingNoun + " set" : sel.status}</span><span className="bg-white text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">Intent: {sel.intent}</span></div></div>
+              {isPayLayout ? (
+                <div className="p-4 rounded-2xl border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between"><span className="text-xs font-bold">Payment</span><PtpChip v={sel.ptpGiven} /></div>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div><div className="text-[10px] font-bold text-slate-400 tracking-wider mb-0.5">PTP DATE</div><div className="font-semibold text-slate-800">{sel.ptpDate || "—"}</div></div>
+                    <div><div className="text-[10px] font-bold text-slate-400 tracking-wider mb-0.5">PTP GIVEN</div><div className="font-semibold text-slate-800">{sel.ptpGiven || "—"}</div></div>
+                  </div>
+                  <div className="text-xs"><div className="text-[10px] font-bold text-slate-400 tracking-wider mb-0.5">CONCERN RAISED</div><div className="text-slate-700 leading-relaxed">{sel.concernRaised || "—"}</div></div>
+                  <input key={sel.key} defaultValue={sel.notes} onBlur={(e) => setNotes(sel.key, e.target.value)} placeholder="Add a note…" className="fld" />
+                </div>
+              ) : <div className="p-4 rounded-2xl border border-slate-200 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold">{v.bookingNoun} status</span><div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">{["Visited", "Pending", "No-Show"].map((s) => (<button key={s} onClick={() => setVisit(sel.key, s)} className={`px-2.5 py-1 text-[11px] font-semibold ${sel.visitStatus === s ? s === "Visited" ? "bg-emerald-500 text-white" : s === "Pending" ? "bg-amber-500 text-white" : "bg-rose-500 text-white" : "bg-white text-slate-500 hover:bg-slate-50"}`}>{s === "No-Show" ? "No-show" : s}</button>))}</div></div><input key={sel.key} defaultValue={sel.notes} onBlur={(e) => setNotes(sel.key, e.target.value)} placeholder="Add a note…" className="fld" /></div>}
+              <div className="space-y-3"><h4 className="text-xs font-bold text-slate-400 tracking-wider">TRANSCRIPT</h4>{sel.transcript.length === 0 && <p className="text-xs text-slate-400">No transcript for this call.</p>}{sel.transcript.map((l, i) => (<div key={i} className={`p-3 rounded-2xl text-xs space-y-1 ${l.speaker === "Agent" ? "bg-slate-100 mr-6" : "bg-cyan-50 ml-6 border border-cyan-100"}`}><div className="flex items-center justify-between font-bold"><span className={l.speaker === "Agent" ? "text-slate-700" : "text-cyan-700"}>{l.speaker === "Agent" ? `${v.agent} (AI)` : sel.customerName}</span><span className="text-[10px] text-slate-400 font-mono">{l.time}</span></div><p className="text-slate-700 leading-relaxed">{l.text}</p></div>))}</div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- presentational ---------------- */
+function useCountUp(target) {
+  const [n, setN] = useState(0); const mounted = useRef(false);
+  useEffect(() => {
+    if (typeof target !== "number") { setN(target); return; }
+    const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce || target === 0) { setN(target); return; }
+    let raf, start; const step = (t) => { if (!start) start = t; const p = Math.min((t - start) / 600, 1); setN(Math.round(target * p)); if (p < 1) raf = requestAnimationFrame(step); }; raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+  return n;
+}
+function Kpi({ ic, value, label, sub, color, suffix = "", accent }) {
+  const n = useCountUp(value);
+  return (
+    <div className={`bg-white rounded-xl border p-3 shadow-sm flex flex-col justify-between`} style={{ minHeight: 92, borderColor: accent ? "#fcd34d" : "#e2e8f0" }}>
+      <div className="flex items-center justify-between"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{label}</span><div className="p-1 rounded-md" style={{ background: color + "1a", color }}><Ic n={ic} className="w-3.5 h-3.5" /></div></div>
+      <div className="flex items-baseline gap-1.5 mt-1"><span className="text-2xl font-extrabold" style={{ color: accent ? color : "#0f172a" }}>{n}{suffix}</span><span className="text-[10px] text-slate-400 font-medium truncate">{sub}</span></div>
+    </div>
+  );
+}
+function Panel({ title, note, sample, children }) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+      <div className="flex items-center justify-between mb-2"><h3 className="text-sm font-bold">{title}</h3>{sample ? <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">sample history</span> : <span className="text-[10px] text-slate-400">{note}</span>}</div>
+      {children}
+    </div>
+  );
+}
+function LightTip({ active, payload, label }) {
+  if (!active || !payload || !payload.length) return null;
+  return (<div className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs shadow-lg"><div className="font-bold text-slate-700 mb-1">{label}</div>{payload.map((p, i) => (<div key={i} className="flex items-center gap-2 text-slate-600"><span className="w-2 h-2 rounded-full" style={{ background: p.color }} />{p.name}: <span className="font-bold text-slate-900">{p.value}</span></div>))}</div>);
+}
+function Legend3({ items }) { return (<div className="flex items-center gap-4 mt-2 justify-center">{items.map(([l, c]) => (<span key={l} className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: c }} />{l}</span>))}</div>); }
+function Donut({ data, total }) {
+  if (!data.length) return <div className="h-[200px] flex items-center justify-center text-xs text-slate-400">No data in scope.</div>;
+  return (
+    <div className="relative" style={{ height: 200 }}>
+      <ResponsiveContainer width="100%" height="100%"><PieChart key={data.map((d) => d.name + ":" + d.value).join("|")}><Pie data={data} dataKey="value" nameKey="name" innerRadius={55} outerRadius={78} paddingAngle={2} stroke="none">{data.map((d, i) => <Cell key={i} fill={d.color} />)}</Pie><Tooltip content={<LightTip />} /></PieChart></ResponsiveContainer>
+      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none"><span className="text-2xl font-extrabold text-slate-900">{total}</span><span className="text-[10px] text-slate-400 font-semibold">total</span></div>
+      <div className="flex items-center justify-center gap-3 flex-wrap -mt-1">{data.map((d) => (<span key={d.name} className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: d.color }} />{d.name} <span className="text-slate-400">{d.value}</span></span>))}</div>
+    </div>
+  );
+}
+function PtpChip({ v }) {
+  const s = String(v || "").trim().toLowerCase();
+  if (!s) return <span className="text-[11px] text-slate-300">—</span>;
+  const yes = ["yes", "y", "true", "1", "given", "haan", "ha"].includes(s);
+  const no = ["no", "n", "false", "0", "not given", "nahi"].includes(s);
+  const cls = yes ? "bg-emerald-50 text-emerald-700 border-emerald-200" : no ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-slate-100 text-slate-600 border-slate-200";
+  return <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${cls}`}>{yes ? "Yes" : no ? "No" : v}</span>;
+}
+function TempChip({ t }) { return <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${TEMP[t]}`}>{t}</span>; }
+function Stat2({ n, label, color }) {
+  return (<div className="flex flex-col"><span className="text-lg font-extrabold leading-none" style={{ color: color || "#0f172a" }}>{n}</span><span className="text-[10px] text-slate-400 font-semibold mt-1">{label}</span></div>);
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
