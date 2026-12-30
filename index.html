@@ -17,6 +17,8 @@
   .fld{width:100%;padding:0.5rem 0.75rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:0.5rem;font-size:0.75rem;outline:none;color:#0f172a}
   .fld:focus{border-color:var(--accent,#8b5cf6);background:#fff}
   body{margin:0}
+  .no-scrollbar::-webkit-scrollbar{display:none}
+  .no-scrollbar{-ms-overflow-style:none;scrollbar-width:none}
 </style>
 </head>
 <body>
@@ -154,6 +156,143 @@ function Ic({ n, className = "w-4 h-4", style }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round" className={className} style={style} aria-hidden="true">
+      {P[n].split("M").filter(Boolean).map((d, i) => <path key={i} d={"M" + d} />)}
+    </svg>
+  );
+}
+
+/* ---------------- sample data (shown when an endpoint URL is blank) ---------------- */
+/* Each row follows the Apps Script data contract: leadId, name, phone, temp, status,
+ * purpose, visitDate, visitTime, callbackAt, callMs, needsExec, summary, recordingUrl. */
+const nowMs = Date.now();
+const SAMPLE = {
+  realestate: {
+    inboundLeads: [
+      { leadId:"IN-9042", name:"Sarah Jenkins", phone:"+91 98200 34567", language:"English", type:"enquiry", temp:"Hot", status:"Booked", purpose:"3BHK project enquiry", visitDate:"2026-11-18", visitTime:"14:30", callMs:nowMs-5400000, summary:"Inbound enquiry on 3-BHK downtown. Viewing booked 2:30 PM. High intent.", recordingUrl:"" },
+      { leadId:"IN-9041", name:"David Miller", phone:"+91 98765 43210", language:"Hindi", type:"enquiry", temp:"Warm", status:"Callback", purpose:"Pricing enquiry", callbackAt:"Today 4:00 PM", callMs:nowMs-9000000, needsExec:true, summary:"Compared rates for a 2BHK. Needs a human to close.", recordingUrl:"" }
+    ],
+    outboundLeads: [
+      { leadId:"OUT-8812", name:"Robert Vance", phone:"+91 90012 34567", language:"Marathi", type:"visit", temp:"Hot", status:"Booked", purpose:"Site visit reminder", visitDate:"2026-11-18", visitTime:"15:30", callMs:nowMs-7200000, summary:"Reminded of booked site visit. Confirmed 3:30 PM.", recordingUrl:"" },
+      { leadId:"OUT-8810", name:"Marcus Vance", phone:"+91 99876 54321", language:"Hindi", type:"visit", temp:"Cold", status:"Exhausted", purpose:"Site visit reminder", attempts:5, callMs:nowMs-28800000, summary:"Five reminder attempts, no pickup.", recordingUrl:"" },
+      { leadId:"PAY-9001", name:"Anil Kapoor", phone:"+91 98111 22000", language:"Hindi", type:"payment", temp:"Warm", status:"Callback", purpose:"Booking amount due", concernRaised:"Funds expected from loan disbursal", ptpDate:"2026-11-30", ptpGiven:"Yes", callbackAt:"Today 6:00 PM", callMs:nowMs-6000000, needsExec:true, summary:"Token paid, balance booking amount pending. Promised by Friday.", recordingUrl:"" },
+      { leadId:"PAY-9002", name:"Neha Shah", phone:"+91 97222 33000", language:"Marathi", type:"payment", temp:"Cold", status:"Exhausted", purpose:"Instalment overdue", concernRaised:"", ptpDate:"", ptpGiven:"No", attempts:4, callMs:nowMs-25000000, summary:"EMI overdue 10 days. Four reminder attempts, no pickup.", recordingUrl:"" }
+    ]
+  },
+  trade: {
+    inboundLeads: [
+      { leadId:"IN-7001", name:"Falcon Steels", phone:"+91 98111 22233", language:"English", type:"followup", temp:"Hot", status:"Booked", purpose:"Stall demo follow-up", visitDate:"2026-11-19", visitTime:"11:00", callMs:nowMs-3600000, summary:"ACETECH booth lead. Demo meeting set for 11 AM.", recordingUrl:"" }
+    ],
+    outboundLeads: [
+      { leadId:"OUT-7002", name:"Nimbus Polymers", phone:"+91 97000 11223", language:"Hindi", type:"followup", temp:"Warm", status:"Interested", purpose:"Bulk pricing follow-up", callMs:nowMs-10800000, needsExec:true, summary:"Wants a quote on 2T/month. Routed to sales.", recordingUrl:"" },
+      { leadId:"OUT-7003", name:"Delta Castings", phone:"+91 96500 44556", language:"Marathi", type:"followup", temp:"Cold", status:"Not-interested", purpose:"Catalog", callMs:nowMs-14400000, summary:"Already has a vendor. Soft close.", recordingUrl:"" },
+      { leadId:"PAY-6001", name:"Orion Alloys", phone:"+91 95000 33221", language:"Hindi", type:"payment", temp:"Warm", status:"Callback", purpose:"Invoice payment follow-up", callbackAt:"Today 5 PM", callMs:nowMs-6000000, needsExec:true, summary:"Invoice #4471 overdue 12 days. Promised payment by Friday.", recordingUrl:"" },
+      { leadId:"PAY-6002", name:"Sterling Tools", phone:"+91 94111 55667", language:"English", type:"payment", temp:"Hot", status:"Booked", purpose:"Payment confirmed", visitDate:"2026-11-18", callMs:nowMs-4200000, summary:"Outstanding dues cleared. Payment reference shared.", recordingUrl:"" },
+      { leadId:"PAY-6003", name:"Vertex Castings", phone:"+91 93222 77889", language:"Marathi", type:"payment", temp:"Cold", status:"Exhausted", purpose:"Unpaid balance", attempts:4, callMs:nowMs-26000000, summary:"EMI overdue. Four attempts, no pickup.", recordingUrl:"" }
+    ]
+  },
+  jewellery: {
+    inboundLeads: [
+      { leadId:"IN-5501", name:"Aditi Rao", phone:"+91 90909 12121", language:"English", temp:"Hot", status:"Booked", purpose:"AI photoshoot", visitDate:"2026-11-20", visitTime:"16:00", callMs:nowMs-5400000, summary:"Wants AI product shoot for a bridal line. Shoot booked.", recordingUrl:"" }
+    ],
+    outboundLeads: [
+      { leadId:"OUT-5502", name:"Lumen Gems", phone:"+91 93434 56565", language:"Hindi", temp:"Warm", status:"Callback", purpose:"Catalogue shoot", callbackAt:"Tomorrow 11 AM", callMs:nowMs-9000000, needsExec:true, summary:"Interested in a 40-SKU catalogue shoot. Callback set.", recordingUrl:"" },
+      { leadId:"OUT-5503", name:"Meher Jewels", phone:"+91 91212 78787", language:"Marathi", temp:"Cold", status:"Exhausted", purpose:"No answer", attempts:4, callMs:nowMs-21600000, summary:"Four attempts, no pickup.", recordingUrl:"" }
+    ]
+  },
+  travel: {
+    inboundLeads: [
+      { leadId:"IN-3301", name:"Rohit Shetty", phone:"+91 98333 10101", language:"Hindi", temp:"Hot", status:"Booked", purpose:"NYE cruise", visitDate:"2026-11-21", visitTime:"18:00", callMs:nowMs-4800000, summary:"Family of 4 for the New Year cruise. Consult booked.", recordingUrl:"" }
+    ],
+    outboundLeads: [
+      { leadId:"OUT-3302", name:"Kiran Desai", phone:"+91 97555 20202", language:"English", temp:"Warm", status:"Interested", purpose:"Ganges package", callMs:nowMs-7200000, needsExec:true, summary:"Comparing 3-night vs 5-night. Wants a call back.", recordingUrl:"" },
+      { leadId:"OUT-3303", name:"Sana Kapoor", phone:"+91 96444 30303", language:"Marathi", temp:"Cold", status:"Not-interested", purpose:"Dates clash", callMs:nowMs-18000000, summary:"Travel dates don't work this year.", recordingUrl:"" }
+    ]
+  }
+};
+
+/* ---------------- normalizer: contract <lead>  →  dashboard row ---------------- */
+function fmtClock(ms) {
+  if (!ms) return "—";
+  try { return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+  catch { return "—"; }
+}
+function mapStatus(l) {
+  const s = (l.status || "").toLowerCase();
+  if (l.visitDate || s === "booked") return "Appointment Set";
+  if (["exhausted", "no-answer", "wrong-number", "do-not-call"].includes(s)) return "Missed";
+  if (["callback", "human-callback", "review", "interested"].includes(s) || l.needsExec) return "Follow-up";
+  return "Completed";
+}
+function mapTemp(l) {
+  const t = (l.temp || "").toLowerCase();
+  if (t.startsWith("hot")) return "Hot";
+  if (t.startsWith("warm")) return "Warm";
+  if (t.startsWith("cold")) return "Cold";
+  const st = mapStatus(l);
+  if (st === "Appointment Set") return "Hot";
+  if (st === "Missed") return "Cold";
+  return "Warm";
+}
+function mapVisit(l) {
+  if (l.visitStatus) return l.visitStatus;          // honour explicit passthrough
+  if (l.visitAck) return "Visited";
+  if (l.visitDate || mapStatus(l) === "Appointment Set") return "Pending";
+  return "Pending";
+}
+// Parses: ms / seconds epoch, Sheets serial day numbers, ISO strings,
+// and Indian dd/mm/yyyy | dd-mm-yyyy | dd.mm.yyyy [hh:mm[:ss] [AM|PM]].
+function toMsClient(v) {
+  if (v === undefined || v === null || v === "") return 0;
+  if (typeof v === "number" || /^\d+(\.\d+)?$/.test(String(v).trim())) {
+    const n = Number(v);
+    if (n > 1e12) return n;                                       // ms epoch
+    if (n > 1e9) return n * 1000;                                 // seconds epoch
+    if (n > 20000 && n < 80000) return Math.round((n - 25569) * 86400000); // Sheets/Excel serial
+    return 0;
+  }
+  const s = String(v).trim();
+  const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?/);
+  if (m) {                                                        // day FIRST (Indian format)
+    let [, dd, mo, yy, hh = "0", mi = "0", ss = "0", ap] = m;
+    let y = Number(yy); if (y < 100) y += 2000;
+    let h = Number(hh);
+    if (ap) { const pm = /p/i.test(ap); if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0; }
+    const d = new Date(y, Number(mo) - 1, Number(dd), h, Number(mi), Number(ss));
+    return isNaN(d) ? 0 : d.getTime();
+  }
+  const d = Date.parse(s.replace(/^(\d{4}-\d{2}-\d{2}) (\d)/, "$1T$2"));  // "yyyy-mm-dd hh:mm" → ISO
+  return isNaN(d) ? 0 : d;
+}
+const WHEN_FIELDS = ["callMs", "callAt", "call_datetime", "callDateTime", "callTime", "timestamp", "Timestamp",
+  "datetime", "dateTime", "date", "Date", "createdAt", "created_at", "lastCallAt", "last_call_at",
+  "scheduled_at", "last_updated_at", "updatedAt"];
+function whenOf(l) {
+  for (const f of WHEN_FIELDS) { const ms = toMsClient(l[f]); if (ms) return ms; }
+  return 0;
+}
+function normalize(l, direction, i) {
+  const id = l.leadId || l.id || ("row-" + i);
+  return {
+    id,
+    key: direction + "#" + i + "#" + id,   // unique per row even when leadIds repeat
+    callMs: whenOf(l),
+    direction,
+    attempts: Number(l.attempts) || 1,
+    customerName: l.name || "Unknown",
+    phone: l.phone || "—",
+    email: l.email || "—",
+    timestamp: l.callMs ? fmtClock(l.callMs) : (l.timestamp || "—"),
+    duration: l.duration || "—",
+    status: mapStatus(l),
+    temperature: mapTemp(l),
+    intent: l.purpose || l.intent || "—",
+    concernRaised: String(l.concernRaised || l.concern_raised || "").trim(),
+    ptpDate: String(l.ptpDate || l.ptp_date || "").trim(),
+    ptpGiven: String(l.ptpGiven ?? l.ptp_given ?? "").trim(),
+    language: l.language || l.lang || "",
+    type: l.type || l.campaign || l.category || l.agent || "",
+    visitStatus: mapVisit(l),
+    visitTime: l.visitTime || l.>
       {P[n].split("M").filter(Boolean).map((d, i) => <path key={i} d={"M" + d} />)}
     </svg>
   );
